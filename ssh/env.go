@@ -85,7 +85,9 @@ func (e *Environment) deliverEnv(ctx context.Context, session *ssh.Session, env 
 //
 // It returns as soon as ctx ends. A write the server completes after that
 // is removed once it does, so a caller who stopped waiting leaves no file
-// behind; see await.
+// behind; see await. A write that fails is removed too, however far it
+// got, unless the connection has gone with it and nothing can be asked of
+// the server any more.
 func (e *Environment) writeRemoteFile(ctx context.Context, path, content string) error {
 	_, err := await(ctx, func() (struct{}, error) {
 		session, err := e.client.NewSession()
@@ -101,6 +103,8 @@ func (e *Environment) writeRemoteFile(ctx context.Context, path, content string)
 		session.Stdin = strings.NewReader(content)
 
 		if err := session.Run("umask 077; cat > " + quoteArg(path)); err != nil {
+			e.removeRemoteFile(path) //nolint:contextcheck // Cleanup is detached by design; see removeRemoteFile.
+
 			return struct{}{}, &invoke.TransportError{Op: "write", Err: err}
 		}
 
