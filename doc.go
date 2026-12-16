@@ -54,8 +54,7 @@
 // under a running command is a transport failure by any ordinary reading,
 // but the command may already have taken effect and nothing on this side
 // can tell whether it did. Retrying would run an arbitrary command a
-// second time, so such a failure is terminal and the error says so. The
-// docker package documents two cases where it does not yet keep to this.
+// second time, so such a failure is terminal and the error says so.
 //
 // A retry runs on the same [Environment], and does not reconnect one. An
 // ssh Environment is a single connection, so once that is lost no retry on

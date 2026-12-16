@@ -26,12 +26,6 @@
 // shell too; downloads do not. Without that check, a missing executable
 // or working directory is reported the way the daemon reports it, as exit
 // status 127.
-//
-// Two failures are reported as an [invoke.TransportError], which
-// [invoke.WithRetry] acts on, although the command may have run: losing the
-// daemon's reply to the request that starts a command, and failing to get
-// its exit status once its output has ended. Both are defects. Until they
-// are fixed, do not set WithRetry for a command that must not run twice.
 package docker
 
 import (
