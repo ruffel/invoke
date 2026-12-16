@@ -33,8 +33,9 @@ const defaultKeepAlive = 30 * time.Second
 //
 // When more than one credential is set, they are offered in a fixed
 // order, the one OpenSSH uses: the public keys first — the key file, then
-// each key the agent holds — and the password last, sent only when no key
-// was accepted. The order the With options are given does not change it.
+// the signers in the order given, then each key the agent holds — and the
+// password last, sent only when no key was accepted. The order the With
+// options are given does not change it.
 // A credential that cannot be used — a key file that does not read or
 // parse, an agent that is unreachable or holds no keys — is skipped while
 // another remains, and the connection fails naming every reason only when
@@ -63,6 +64,15 @@ type Config struct {
 
 	// PrivateKeyPassphrase decrypts an encrypted PrivateKeyPath.
 	PrivateKeyPassphrase string
+
+	// Signers are keys held in memory for public-key authentication, as
+	// [WithSigners] sets them. A nil entry is refused before anything is
+	// dialed.
+	Signers []ssh.Signer
+
+	// noSigners records a WithSigners call given nothing, which an empty
+	// Signers cannot tell apart from no call at all.
+	noSigners bool
 
 	// UseAgent enables authentication via an SSH agent: the one at
 	// AgentSocket, or at SSH_AUTH_SOCK when AgentSocket is empty.
@@ -142,6 +152,10 @@ func (c *Config) validate() error {
 		if err := hop.validateHostKey(hop == c); err != nil {
 			return err
 		}
+
+		if err := hop.validateSigners(hop == c); err != nil {
+			return err
+		}
 	}
 
 	return nil
@@ -168,21 +182,46 @@ func (c *Config) validateHostKey(target bool) error {
 		return nil
 	}
 
-	subject := "jump host"
-	if target {
-		subject = "host"
-	}
+	subject := hopSubject(target)
 
 	return fmt.Errorf("ssh: %s %q has more than one host-key policy (%s); set exactly one",
 		subject, c.Host, strings.Join(policies, ", "))
 }
 
+// hopSubject names a hop in an error: the target is "host", any other hop
+// a "jump host".
+func hopSubject(target bool) string {
+	if target {
+		return "host"
+	}
+
+	return "jump host"
+}
+
+// validateSigners refuses a hop given a nil signer, or a WithSigners call
+// with none. Either is a mistake in the caller's own code rather than a
+// credential that happens to be unusable today, as an absent key file or an
+// empty agent is, so it is reported rather than skipped: skipping it would
+// quietly fall through to whatever other credential the hop has.
+func (c *Config) validateSigners(target bool) error {
+	subject := hopSubject(target)
+
+	if c.noSigners {
+		return fmt.Errorf("ssh: %s %q: WithSigners was given no signers", subject, c.Host)
+	}
+
+	for i, signer := range c.Signers {
+		if signer == nil {
+			return fmt.Errorf("ssh: %s %q: signer %d of %d is nil", subject, c.Host, i+1, len(c.Signers))
+		}
+	}
+
+	return nil
+}
+
 // validateHost checks one hop names a host that can be dialed.
 func (c *Config) validateHost(target bool) error {
-	subject := "jump host"
-	if target {
-		subject = "host"
-	}
+	subject := hopSubject(target)
 
 	if strings.TrimSpace(c.Host) == "" {
 		return fmt.Errorf("ssh: %s is required", subject)
@@ -230,8 +269,9 @@ func WithPassword(password string) Option {
 
 // WithPrivateKey enables public-key authentication using the key at path.
 // The file is read and parsed when the connection is made, and its key is
-// offered before any the agent holds. A file that cannot be read or
-// parsed is skipped while another credential remains; see [Config].
+// offered before any given with [WithSigners] or held by the agent. A
+// file that cannot be read or parsed is skipped while another credential
+// remains; see [Config].
 func WithPrivateKey(path string) Option {
 	return func(c *Config) { c.PrivateKeyPath = path }
 }
@@ -243,11 +283,51 @@ func WithPrivateKeyPassphrase(passphrase string) Option {
 	return func(c *Config) { c.PrivateKeyPassphrase = passphrase }
 }
 
+// WithSigners enables public-key authentication with keys the caller
+// already holds in memory: a key read from a secrets manager, an
+// environment variable or a mounted secret, an SSH certificate, or a
+// hardware or agent-backed key. Each signer is offered in the order given,
+// after the key file of [WithPrivateKey] and before any key the agent
+// holds; repeated calls add to the list. See [Config] for the order.
+//
+// A key in PEM form is parsed by the caller, which is also where a
+// passphrase is applied — [WithPrivateKeyPassphrase] applies only to the
+// key file:
+//
+//	signer, err := xssh.ParsePrivateKey(pemBytes)
+//	// or xssh.ParsePrivateKeyWithPassphrase(pemBytes, passphrase)
+//	if err != nil {
+//	    return err
+//	}
+//
+//	env, err := ssh.New(ctx, host,
+//	    ssh.WithUser("deploy"),
+//	    ssh.WithSigners(signer),
+//	    ssh.WithKnownHosts(knownHosts),
+//	)
+//
+// where xssh is golang.org/x/crypto/ssh. A certificate is offered by
+// wrapping its key with xssh.NewCertSigner.
+//
+// The signers are used only while connecting, and are not closed by this
+// package: one that signs through a connection of the caller's, such as an
+// agent's, must stay usable until [New] returns. A nil signer, or a call
+// with none, is refused by [New] before anything is dialed.
+func WithSigners(signers ...ssh.Signer) Option {
+	return func(c *Config) {
+		if len(signers) == 0 {
+			c.noSigners = true
+		}
+
+		c.Signers = append(c.Signers, signers...)
+	}
+}
+
 // WithAgent enables authentication via the SSH agent at SSH_AUTH_SOCK.
 // Every key it holds is offered, after the key file of [WithPrivateKey]
-// when one is set. An unset variable, an agent that cannot be reached, or
-// one that holds no keys is skipped while another credential remains;
-// see [Config].
+// and the signers of [WithSigners] when they are set. An unset variable,
+// an agent that cannot be reached, or one that holds no keys is skipped
+// while another credential remains; see [Config].
 func WithAgent() Option {
 	return func(c *Config) { c.UseAgent = true }
 }

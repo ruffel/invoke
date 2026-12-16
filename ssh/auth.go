@@ -22,39 +22,18 @@ import (
 // connection, so long as some method remains. If none can be assembled,
 // the collected reasons are returned.
 //
-// The key file and the agent make up one method, not two. The protocol
-// names both "publickey", and a client offers each name once, so
-// registering them separately would leave the agent unasked whenever the
-// file key was refused. Their keys are pooled instead, the file's first.
+// The key file, the caller's own signers and the agent make up one
+// method, not three. The protocol names them all "publickey", and a client
+// offers each name once, so registering them separately would leave the
+// later ones unasked whenever an earlier key was refused. Their keys are
+// pooled instead, in the order [Config] documents.
 //
 // The returned closer releases any agent connection the methods hold; the
 // caller owns it for the life of the connection.
 func authMethods(cfg *Config) ([]ssh.AuthMethod, io.Closer, error) {
-	var (
-		methods   []ssh.AuthMethod
-		signers   []ssh.Signer
-		skipped   []error
-		agentConn io.Closer
-	)
+	var methods []ssh.AuthMethod
 
-	if cfg.PrivateKeyPath != "" {
-		if s, err := keySigner(cfg); err != nil {
-			skipped = append(skipped, err)
-		} else {
-			signers = append(signers, s)
-		}
-	}
-
-	if cfg.UseAgent {
-		held, conn, err := agentSigners(cfg.AgentSocket)
-		if err != nil {
-			skipped = append(skipped, err)
-		} else {
-			signers = append(signers, held...)
-			agentConn = conn
-		}
-	}
-
+	signers, agentConn, skipped := publicKeySigners(cfg)
 	if len(signers) > 0 {
 		methods = append(methods, ssh.PublicKeys(signers...))
 	}
@@ -72,6 +51,42 @@ func authMethods(cfg *Config) ([]ssh.AuthMethod, io.Closer, error) {
 	}
 
 	return methods, agentConn, nil
+}
+
+// publicKeySigners gathers every key the config offers, in the order they
+// are offered: the key file, then the caller's signers in the order given,
+// then each key the agent holds. A source that cannot be used is left out
+// and its reason returned, so the caller can decide whether what remains
+// is enough. The closer is the agent connection, when one was opened.
+func publicKeySigners(cfg *Config) ([]ssh.Signer, io.Closer, []error) {
+	var (
+		signers   []ssh.Signer
+		skipped   []error
+		agentConn io.Closer
+	)
+
+	if cfg.PrivateKeyPath != "" {
+		if s, err := keySigner(cfg); err != nil {
+			skipped = append(skipped, err)
+		} else {
+			signers = append(signers, s)
+		}
+	}
+
+	// Already checked by validate: none is nil, so none can fail here.
+	signers = append(signers, cfg.Signers...)
+
+	if cfg.UseAgent {
+		held, conn, err := agentSigners(cfg.AgentSocket)
+		if err != nil {
+			skipped = append(skipped, err)
+		} else {
+			signers = append(signers, held...)
+			agentConn = conn
+		}
+	}
+
+	return signers, agentConn, skipped
 }
 
 // closeAgent releases an agent connection when one was opened.
