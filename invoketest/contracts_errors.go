@@ -169,40 +169,51 @@ func errorsFailedOutputWriteKeepsOutcome() TestCase {
 		Description: "A caller's writer failing mid-output must neither hang Wait nor turn the " +
 			"command's exit into a retryable TransportError",
 		Run: func(t T, env invoke.Environment) {
-			const (
-				output = "dd if=/dev/zero bs=1024 count=4096 2>/dev/null"
-				status = 3
-			)
-
-			// A failure is the command's own verdict, and survives.
-			failed := runIntoFailingWriter(t, env, fmt.Sprintf("%s; exit %d", output, status))
-
-			requireNotTransport(t, failed.err, "a failed command whose output the caller could not take")
-
-			var exitErr *invoke.ExitError
-
-			require.ErrorAsf(t, failed.err, &exitErr,
-				"the command exited %d whatever became of its output; got %v", status, failed.err)
-			assert.Equal(t, status, exitErr.Code, "the command's own exit status")
-
-			// A success is not the whole story: the caller did not get the
-			// output, which has to be said, but not as a reason to retry,
-			// and not by rewriting what the command did.
-			succeeded := runIntoFailingWriter(t, env, output+"; exit 0")
-
-			requireNotTransport(t, succeeded.err, "a successful command whose output the caller could not take")
-			assert.NotErrorAsf(t, succeeded.err, &exitErr,
-				"the command exited 0; the write failure must not be reported as its exit")
-			assert.Equal(t, 0, succeeded.result.ExitCode, "the command's own exit status")
+			assertWriterFailureKeepsOutcome(t, env, nil)
 		},
 	}
 }
 
-// runIntoFailingWriter runs script with a stdout that refuses every write.
-func runIntoFailingWriter(t T, env invoke.Environment, script string) waitOutcome {
+// assertWriterFailureKeepsOutcome runs commands whose output a failing
+// writer refuses, with tty requested or not, and checks Wait neither hangs
+// nor loses the failure nor rewrites what the command did.
+func assertWriterFailureKeepsOutcome(t T, env invoke.Environment, tty *invoke.TTY) {
 	t.Helper()
 
-	proc := startCommand(t.Context(), t, env, invoke.Shell(script), invoke.IO{Stdout: failingWriter{}})
+	// More than a pipe or a terminal buffers, so a provider that stops
+	// reading once the writer fails leaves the command blocked in write.
+	const (
+		output = "dd if=/dev/zero bs=1024 count=4096 2>/dev/null"
+		status = 3
+	)
+
+	// A failure is the command's own verdict, and survives.
+	failed := runIntoFailingWriter(t, env, fmt.Sprintf("%s; exit %d", output, status), tty)
+
+	requireNotTransport(t, failed.err, "a failed command whose output the caller could not take")
+
+	var exitErr *invoke.ExitError
+
+	require.ErrorAsf(t, failed.err, &exitErr,
+		"the command exited %d whatever became of its output; got %v", status, failed.err)
+	assert.Equal(t, status, exitErr.Code, "the command's own exit status")
+
+	// A success is not the whole story: the caller did not get the output,
+	// which has to be said, but not as a reason to retry, and not by
+	// rewriting what the command did.
+	succeeded := runIntoFailingWriter(t, env, output+"; exit 0", tty)
+
+	requireNotTransport(t, succeeded.err, "a successful command whose output the caller could not take")
+	assert.NotErrorAsf(t, succeeded.err, &exitErr,
+		"the command exited 0; the write failure must not be reported as its exit")
+	assert.Equal(t, 0, succeeded.result.ExitCode, "the command's own exit status")
+}
+
+// runIntoFailingWriter runs script with a stdout that refuses every write.
+func runIntoFailingWriter(t T, env invoke.Environment, script string, tty *invoke.TTY) waitOutcome {
+	t.Helper()
+
+	proc := startCommand(t.Context(), t, env, invoke.Shell(script), invoke.IO{Stdout: failingWriter{}, TTY: tty})
 
 	// Bounded, because a provider that hangs Wait here tends to hang Close
 	// with it, and the contract should report that rather than take the

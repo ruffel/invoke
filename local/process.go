@@ -261,6 +261,16 @@ func (p *process) doWait() {
 
 	duration := time.Since(p.started)
 	p.result, p.waitErr = p.mapOutcome(err, duration)
+
+	// The command ran to a clean exit, but the caller did not get all of
+	// what it wrote to the terminal. That is still an error, though not
+	// the command's: its exit stands. Without a terminal, os/exec reports
+	// the same failure itself.
+	if p.waitErr == nil && p.term != nil {
+		if werr := p.term.writeErr(); werr != nil {
+			p.waitErr = fmt.Errorf("local: wait: writing the command's output: %w", werr)
+		}
+	}
 }
 
 // kill terminates the whole process group. It reports os.ErrProcessDone

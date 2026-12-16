@@ -13,6 +13,7 @@ import (
 
 	"github.com/creack/pty"
 	"github.com/ruffel/invoke"
+	"github.com/ruffel/invoke/internal/output"
 )
 
 // terminal is the caller's end of a pseudo-terminal, and the goroutines
@@ -24,6 +25,13 @@ type terminal struct {
 	primary   *os.File
 	secondary *os.File
 	copied    chan struct{}
+
+	// out delivers the command's output to the caller's writer, and goes
+	// on reading the terminal once that writer has failed. A command
+	// whose output nobody reads blocks on its next write, and Wait, which
+	// waits for the command first, would then never return. Written
+	// before copied closes, and read only after.
+	out *output.Sink
 }
 
 // attachTerminal gives cmd a pseudo-terminal of the requested size and
@@ -92,16 +100,22 @@ func (t *terminal) start(stdio invoke.IO) {
 		}()
 	}
 
+	t.out = output.NewSink(stdio.Stdout)
+
 	go func() {
 		defer close(t.copied)
 
-		out := stdio.Stdout
-		if out == nil {
-			out = io.Discard
-		}
-
-		_, _ = io.Copy(out, t.primary)
+		_, _ = io.Copy(t.out, t.primary)
 	}()
+}
+
+// writeErr reports the caller's writer failing, once finish has returned.
+func (t *terminal) writeErr() error {
+	if t.out == nil {
+		return nil
+	}
+
+	return t.out.Err()
 }
 
 // finish waits for the command's output to finish arriving, then releases

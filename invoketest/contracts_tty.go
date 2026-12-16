@@ -8,11 +8,31 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// noTTY is why a contract about an allocated terminal does not run where
+// none can be allocated.
+const noTTY = "target does not declare TTY allocation; tty/unsupported-errors covers it"
+
 func ttyContracts() []TestCase {
 	return []TestCase{
 		ttyAllocatesTerminal(),
 		ttyStderrMergesIntoStdout(),
 		ttyUnsupportedErrors(),
+		ttyFailedWriterKeepsOutcome(),
+	}
+}
+
+func ttyFailedWriterKeepsOutcome() TestCase {
+	return TestCase{
+		Category: CategoryTTY,
+		Name:     "failed-writer-keeps-outcome",
+		Description: "Under a requested TTY, a caller's writer failing mid-output must neither hang Wait, " +
+			"nor go unreported, nor turn the command's exit into a retryable TransportError",
+		Gate: func(caps invoke.Capabilities) (bool, string) {
+			return caps.TTY, noTTY
+		},
+		Run: func(t T, env invoke.Environment) {
+			assertWriterFailureKeepsOutcome(t, env, &invoke.TTY{})
+		},
 	}
 }
 
@@ -23,7 +43,7 @@ func ttyStderrMergesIntoStdout() TestCase {
 		Description: "Under a requested TTY the process's stderr arrives on stdout, and the separate " +
 			"Stderr writer receives nothing",
 		Gate: func(caps invoke.Capabilities) (bool, string) {
-			return caps.TTY, "target does not declare TTY allocation; tty/unsupported-errors covers it"
+			return caps.TTY, noTTY
 		},
 		Run: func(t T, env invoke.Environment) {
 			var stdout, stderr bytes.Buffer
@@ -51,7 +71,7 @@ func ttyAllocatesTerminal() TestCase {
 		Name:        "allocates-terminal",
 		Description: "With the TTY capability declared, IO.TTY gives the process a real terminal on stdin",
 		Gate: func(caps invoke.Capabilities) (bool, string) {
-			return caps.TTY, "target does not declare TTY allocation; tty/unsupported-errors covers it"
+			return caps.TTY, noTTY
 		},
 		Run: func(t T, env invoke.Environment) {
 			outcome, _, _ := runCapture(t, env, invoke.Shell("test -t 0"))

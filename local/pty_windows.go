@@ -23,3 +23,5 @@ func (t *terminal) start(_ invoke.IO) {}
 func (t *terminal) finish(_ time.Duration) {}
 
 func (t *terminal) close() {}
+
+func (t *terminal) writeErr() error { return nil }
