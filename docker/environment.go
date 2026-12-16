@@ -32,6 +32,7 @@ package docker
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"strings"
@@ -301,7 +302,7 @@ func (e *Environment) detectScratch(ctx context.Context) string {
 	probeCtx, cancel := context.WithTimeout(ctx, e.cfg.timeout())
 	defer cancel()
 
-	out, code, err := e.runRaw(probeCtx, []string{"sh", "-c", scratchProbeScript})
+	out, code, err := e.runRaw(probeCtx, []string{"sh", "-c", scratchProbeScript, "sh", rand.Text()})
 	if err != nil || code != 0 {
 		return ""
 	}

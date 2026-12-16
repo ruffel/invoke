@@ -73,16 +73,26 @@ esac`
 }
 
 // scratchProbeScript prints the first directory the container's user can
-// create a file in, and exits 1 when there is none.
+// create an entry in, and exits 1 when there is none. $1 is a name no one
+// else can predict.
 //
 // The wrapper records each command's process id in a file, and a fixed
 // /tmp is not always writable: a read-only root filesystem takes it with
-// it. A file is created to find out, because a directory can be marked
+// it. An entry is created to find out, because a directory can be marked
 // writable on a filesystem mounted read-only.
+//
+// The entry is a directory, because mkdir never follows a link: another
+// user of a shared directory cannot plant one at the name and have the
+// probe write through it. A relative directory is skipped, because a
+// command run in another working directory would find it somewhere else.
 const scratchProbeScript = `for d in "${TMPDIR:-}" /tmp /var/tmp /dev/shm /run "${HOME:-}"; do
-	[ -n "$d" ] && [ -d "$d" ] || continue
-	f="$d/.invoke-probe-$$"
-	if ( : >"$f" ) 2>/dev/null; then rm -f "$f"; printf '%s\n' "$d"; exit 0; fi
+	case "$d" in /*) ;; *) continue ;; esac
+	[ -d "$d" ] || continue
+	if mkdir "$d/.invoke-probe-$1" 2>/dev/null; then
+		rmdir "$d/.invoke-probe-$1"
+		printf '%s\n' "$d"
+		exit 0
+	fi
 done
 exit 1`
 
