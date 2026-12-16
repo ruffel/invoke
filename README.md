@@ -125,8 +125,148 @@ then the current context:
 env, err := docker.New(ctx, "build-cache")
 ```
 
-Runnable examples for every concept — retries, capabilities, the fake,
-transfers — are on
+## Recipes
+
+Every recipe below runs against any `Environment`: build `env` with
+`local.New`, `ssh.New`, `docker.New` or `fake.New` and the rest is the
+same.
+
+### Set the working directory and environment
+
+A `Command` is a plain struct; `invoke.New` and `invoke.Shell` only fill
+in `Path` and `Args`.
+
+```go
+cmd := invoke.Command{
+	Path: "make",
+	Args: []string{"release"},
+	Dir:  "/srv/app",
+	Env:  []string{"GOFLAGS=-trimpath"},
+}
+
+out, err := invoke.Text(ctx, env, cmd)
+```
+
+`Env` is added over the target's own environment, and a `PATH` there is
+the one a bare `Path` is looked up in. A `Dir` that does not exist fails
+with `ErrInvalidWorkdir` before anything runs (on Docker, as exit status
+127; see [Caveats](#caveats)).
+
+### Stream output as it arrives
+
+```go
+// line by line
+_, err := invoke.NewExecutor(env).Lines(ctx, invoke.New("make", "test"), func(line string) {
+	log.Print(line)
+})
+
+// or into writers of your own
+_, err = invoke.Run(ctx, env, invoke.New("make", "test"),
+	invoke.IO{Stdout: os.Stdout, Stderr: os.Stderr})
+```
+
+The command's output is not read while the `Lines` callback runs, so keep
+it quick. A writer that fails is reported, and never hangs the command.
+
+### Feed standard input
+
+```go
+_, err := invoke.Run(ctx, env, invoke.New("psql", "-v", "ON_ERROR_STOP=1", "app"),
+	invoke.IO{Stdin: strings.NewReader(migration)})
+```
+
+A reader is used up by the attempt it is given to, so a command that may
+be retried takes a fresh one each time:
+
+```go
+exec := invoke.NewExecutor(env, invoke.WithRetry(3, invoke.ExponentialBackoff(time.Second)))
+
+_, err := exec.Run(ctx, cmd, invoke.IO{}, invoke.WithFreshIO(func(int) invoke.IO {
+	return invoke.IO{Stdin: strings.NewReader(migration)}
+}))
+```
+
+### Run as root, or as another user
+
+```go
+root := invoke.NewExecutor(env, invoke.WithSudo())
+_, err := root.Run(ctx, invoke.New("systemctl", "restart", "app"), invoke.IO{})
+
+postgres := invoke.NewExecutor(env, invoke.WithSudo(invoke.WithSudoUser("postgres")))
+_, err = postgres.Run(ctx, invoke.New("psql", "-c", "VACUUM"), invoke.IO{})
+```
+
+sudo is run with `-n`, so it never waits at a password prompt: a password
+it would have asked for is an `ExitError` carrying sudo's own message. Use
+one `Executor` per identity; they can share an environment. sudo resets
+the environment, so `Env` reaches the command only where the sudoers
+policy keeps it, or with `invoke.WithSudoPreserveEnv()` where permitted.
+
+### Stop a command
+
+The context owns the process: cancel it, or let it time out, and the
+command is stopped and the error matches the context's.
+
+```go
+ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+defer cancel()
+
+_, err := invoke.Run(ctx, env, invoke.New("./migrate"), invoke.IO{})
+if errors.Is(err, context.DeadlineExceeded) {
+	// it ran out of time and was stopped
+}
+```
+
+To signal a command and let it shut down by itself, start it and keep the
+handle:
+
+```go
+proc, err := env.Start(ctx, invoke.New("./server"), invoke.IO{Stdout: os.Stdout})
+if err != nil {
+	return err
+}
+defer proc.Close()
+
+// later
+if err := proc.Signal(invoke.SIGTERM); err != nil {
+	return err // ErrNotSupported where the target cannot deliver it
+}
+
+res, err := proc.Wait()
+```
+
+A command that dies of the signal is an `ExitError` whose `Signal` names
+it. `env.Capabilities().Signals` says up front whether a target can
+signal at all.
+
+### Copy files
+
+```go
+// a whole tree, with progress
+err := env.Upload(ctx, "./dist", "/srv/app/releases/42",
+	invoke.WithProgress(func(p invoke.TransferProgress) {
+		log.Printf("%s: %d of %d bytes", p.Path, p.Current, p.Total)
+	}))
+
+// one file back
+err = env.Download(ctx, "/var/log/app.log", "./app.log")
+```
+
+Name the destination itself: a path ending in `/` is refused rather than
+guessed at. Each file lands whole or not at all. `Total` is
+`invoke.UnknownTotal` when the size is not known in advance. `WithMode`,
+`WithSymlinks`, `WithSkipSpecial` and `WithConcurrency` cover the rest.
+
+### Check that a tool is there
+
+```go
+path, err := env.LookPath(ctx, "rsync")
+if errors.Is(err, invoke.ErrNotFound) {
+	// fall back, or tell the user what to install
+}
+```
+
+Runnable examples, for the core package and for each provider, are on
 [pkg.go.dev](https://pkg.go.dev/github.com/ruffel/invoke#pkg-examples).
 
 ## Handling failure
