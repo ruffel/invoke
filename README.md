@@ -175,8 +175,9 @@ capability must work, and an undeclared one must fail with
 | `Signals`         | yes   | yes² | yes¹   | yes  |
 | `SymlinkPreserve` | yes   | yes | yes    | yes  |
 
-¹ A container must have a shell for a signal to reach the right process.
-Without one the capability is not declared.
+¹ A container must have a shell, and a directory its user can write, for
+a signal to reach the right process. Without both the capability is not
+declared.
 
 ² SSH carries the signal and the server confirms it, so a refusal is
 reported as `ErrNotSupported`; but a server that confirms a signal and
@@ -267,14 +268,17 @@ them on the command line instead, where every account on the host can read
 them.
 
 **Docker needs a shell in the container** for signal delivery, path
-lookup and staging uploads. Without one, those report `ErrNotSupported`
+lookup and staging uploads, and signals need somewhere the container's
+user can write too: `/tmp`, or failing that `/var/tmp`, `/dev/shm`, `/run`
+or the user's home. Without one, those report `ErrNotSupported`
 rather than misbehaving; commands still run and downloads still arrive.
 `Start` cannot check a command before running it, so a missing
 executable or working directory shows as exit status 127 rather than as
 `ErrNotFound` or `ErrInvalidWorkdir`.
-Nothing can stop a command there either, so `Close` and cancellation let
-it go rather than wait for it: `Wait` returns at once, says the command
-was abandoned, and the command runs on in the container until it ends.
+Nothing can stop a command without them either, so `Close` and
+cancellation let it go rather than wait for it: `Wait` returns at once,
+says the command was abandoned, and the command runs on in the container
+until it ends.
 
 **Docker needs Engine 19.03 or newer.** The provider talks to the daemon
 through Docker's own client library, which goes no lower than API version

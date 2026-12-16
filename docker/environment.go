@@ -16,12 +16,14 @@
 // Commands are delivered to the daemon as a real argument vector, so
 // nothing is reinterpreted by a shell, and environment variables travel
 // over the API rather than on a command line. Signal delivery needs a
-// shell in the container to record the in-container process id; a
-// container without one reports the capability as unavailable rather than
-// accepting signals and dropping them. Without a shell, Close and
-// cancellation cannot stop a command either: they end its input and let
-// it go, returning at once with an outcome that says it was abandoned,
-// while the command runs on in the container until it ends. Path lookup,
+// shell in the container, and a directory it can write, to record the
+// in-container process id; a container without both reports the
+// capability as unavailable rather than accepting signals and dropping
+// them. Without them, Close and cancellation cannot stop a command either:
+// they end its input and let it go, returning at once with an outcome that
+// says it was abandoned, while the command runs on in the container until
+// it ends. They do the same for a command whose process id was not
+// recorded after all, rather than wait for it to end. Path lookup,
 // uploads and the check Start makes before running a command need the
 // shell too; downloads do not. Without that check, a missing executable
 // or working directory is reported the way the daemon reports it, as exit
@@ -55,6 +57,12 @@ type Environment struct {
 	// running a command need no shell.
 	hasShell bool
 	shell    string
+
+	// scratch is a directory the container's user can write, where the
+	// wrapper records each command's process id. Empty means there is
+	// none, and then signals are not declared and commands cannot be
+	// stopped, as without a shell.
+	scratch string
 
 	// life is what Close ends: the commands still running and the
 	// transfers in flight.
@@ -121,6 +129,10 @@ func NewFromConfig(ctx context.Context, cfg *Config) (*Environment, error) {
 	env.os = env.detectOS(ctx)
 	env.shell, env.hasShell = env.detectShell(ctx)
 
+	if env.hasShell {
+		env.scratch = env.detectScratch(ctx)
+	}
+
 	return env, nil
 }
 
@@ -132,16 +144,16 @@ func (e *Environment) OS() invoke.TargetOS {
 
 // Capabilities reports the container's optional features.
 //
-// Signal delivery requires a shell to record the in-container process id;
-// without one the capability is not declared, so signal requests fail
-// rather than being silently dropped.
+// Signal delivery requires a shell, and a directory it can write, to
+// record the in-container process id; without both the capability is not
+// declared, so signal requests fail rather than being silently dropped.
 //
 // Terminal allocation is available: the daemon's exec API takes a
 // terminal flag and an initial size.
 func (e *Environment) Capabilities() invoke.Capabilities {
 	return invoke.Capabilities{
 		TTY:             true,
-		Signals:         e.hasShell,
+		Signals:         e.canSignal(),
 		SymlinkPreserve: true,
 	}
 }
@@ -172,9 +184,10 @@ func (e *Environment) LookPath(ctx context.Context, name string) (string, error)
 // waits for them, then terminates commands still running and waits for
 // each outcome to settle. It is idempotent.
 //
-// A command in a container without a shell cannot be terminated: Close
-// lets it go instead, its Wait returns at once saying it was abandoned,
-// and it runs on in the container until it ends.
+// A command that cannot be terminated — in a container without a shell
+// or a writable directory, or whose process id was not recorded — is let
+// go instead: its Wait returns at once saying it was abandoned, and it
+// runs on in the container until it ends.
 //
 // The daemon client closes only its idle connections, so a call Close
 // does not own and that is already under way, such as a LookPath, runs
@@ -280,4 +293,33 @@ func (e *Environment) detectShell(ctx context.Context) (string, bool) {
 	}
 
 	return "sh", true
+}
+
+// detectScratch finds a directory the container's user can write, for the
+// wrapper's process-id files, or returns "" when there is none.
+func (e *Environment) detectScratch(ctx context.Context) string {
+	probeCtx, cancel := context.WithTimeout(ctx, e.cfg.timeout())
+	defer cancel()
+
+	out, code, err := e.runRaw(probeCtx, []string{"sh", "-c", scratchProbeScript})
+	if err != nil || code != 0 {
+		return ""
+	}
+
+	return strings.TrimSpace(out)
+}
+
+// canSignal reports whether a command can be signalled: the wrapper needs
+// a shell to record its process id, and somewhere to write it.
+func (e *Environment) canSignal() bool {
+	return e.hasShell && e.scratch != ""
+}
+
+// noSignalReason says why a command cannot be signalled here.
+func (e *Environment) noSignalReason() string {
+	if !e.hasShell {
+		return "the container has no shell"
+	}
+
+	return "the container has no directory its user can write, to record the command's process id"
 }
