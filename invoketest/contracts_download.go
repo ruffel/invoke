@@ -18,6 +18,10 @@ import (
 // with a plain Download. These are the same promises made of Download:
 // the target holds the tree, seeded by an Upload, and the policy under
 // test applies on the way back.
+// seedingNeedsSymlinks is why a contract that first puts a link on the
+// target does not run where links cannot be put there.
+const seedingNeedsSymlinks = "seeding a link on the target needs symlink preservation"
+
 func downloadContracts() []TestCase {
 	return []TestCase{
 		downloadSymlinkFollowCopiesContent(),
@@ -35,7 +39,7 @@ func downloadSymlinkFollowCopiesContent() TestCase {
 		Name:        "download-symlink-follow-copies-content",
 		Description: "SymlinkFollow on Download replaces an in-root link with its target's content",
 		Gate: func(caps invoke.Capabilities) (bool, string) {
-			return caps.SymlinkPreserve, "seeding a link on the target needs symlink preservation"
+			return caps.SymlinkPreserve, seedingNeedsSymlinks
 		},
 		Run: func(t T, env invoke.Environment) {
 			srcDir := t.TempDir()
@@ -66,7 +70,7 @@ func downloadFollowRejectsEscapes() TestCase {
 		Name:        "download-follow-rejects-escapes",
 		Description: "SymlinkFollow on Download never copies content from outside the transfer root; escaping links fail by name",
 		Gate: func(caps invoke.Capabilities) (bool, string) {
-			return caps.SymlinkPreserve, "seeding a link on the target needs symlink preservation"
+			return caps.SymlinkPreserve, seedingNeedsSymlinks
 		},
 		Run: func(t T, env invoke.Environment) {
 			tok := rand.Text()

@@ -130,7 +130,11 @@ func Copy(ctx context.Context, src FS, srcPath string, dst FS, dstPath string, c
 		return err
 	}
 
-	srcInfo, err := src.Lstat(absSrc)
+	// The name the caller gave the source, which progress reports a file
+	// under, whatever the source turns out to lead to.
+	name := src.Base(absSrc)
+
+	absSrc, srcInfo, err := followSource(src, absSrc)
 	if err != nil {
 		return err
 	}
@@ -149,7 +153,34 @@ func Copy(ctx context.Context, src FS, srcPath string, dst FS, dstPath string, c
 		return e.copyTree(ctx, absSrc, absDst, cfg)
 	}
 
-	return e.copyEntry(ctx, absSrc, absDst, src.Base(absSrc), srcInfo, treeContext{cfg: cfg})
+	return e.copyEntry(ctx, absSrc, absDst, name, srcInfo, treeContext{cfg: cfg})
+}
+
+// followSource resolves a source that is a symbolic link to what it leads
+// to, and returns that path and its information.
+//
+// The symlink policy is about links found inside a tree, which nobody
+// named. A link given as the source is the caller's choice of what to
+// send, as cp and scp read it, and the destination root is followed for
+// the same reason. Sending the link itself recreated it at the far end,
+// where it usually points at nothing.
+func followSource(fsys FS, path string) (string, fs.FileInfo, error) {
+	info, err := fsys.Lstat(path)
+	if err != nil || info.Mode()&fs.ModeSymlink == 0 {
+		return path, info, err
+	}
+
+	resolved, err := fsys.Resolve(path)
+	if err != nil {
+		return "", nil, fmt.Errorf("following the source %q: %w", path, err)
+	}
+
+	info, err = fsys.Lstat(resolved)
+	if err != nil {
+		return "", nil, err
+	}
+
+	return resolved, info, nil
 }
 
 // endpoints carries the two sides of one transfer through the copy.

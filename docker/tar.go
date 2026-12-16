@@ -28,6 +28,19 @@ func writeTree(ctx context.Context, tw *tar.Writer, src, base string, cfg invoke
 		return err
 	}
 
+	// A source that is a link is followed whatever the symlink policy,
+	// which is about links inside the tree, as the shared engine follows
+	// one. The archive still carries it under the name asked for.
+	if info.Mode()&fs.ModeSymlink != 0 {
+		if src, err = filepath.EvalSymlinks(src); err != nil {
+			return fmt.Errorf("following the source: %w", err)
+		}
+
+		if info, err = os.Lstat(src); err != nil {
+			return err
+		}
+	}
+
 	if !info.IsDir() {
 		return writeEntry(ctx, tw, src, base, base, info, cfg, src)
 	}
