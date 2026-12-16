@@ -1,0 +1,117 @@
+# Cuts a release of both modules: runs every check, builds the two tags and
+# proves a consumer can use them, then pushes both together. Started by
+# hand, from main. RELEASING.md describes it.
+#
+# A pushed version is permanent: the module proxy keeps it whatever becomes
+# of the tag. So a run publishes nothing unless told to, and everything
+# that can fail is tried before the push.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to release, like v1.4.0
+        required: true
+        type: string
+      dry-run:
+        description: Prove the release without publishing it
+        default: true
+        type: boolean
+
+run-name: ${{ inputs.dry-run && 'Dry run' || 'Release' }} ${{ inputs.version }}
+
+permissions:
+  contents: read
+
+# Not built from the workflow's name and ref, as ci.yml's group is: a
+# called workflow sees its caller's, and sharing a group with this run
+# would leave each waiting for the other.
+concurrency:
+  group: cut-release
+  cancel-in-progress: false
+
+jobs:
+  # Asked first, so a mistyped version is not reported after the tests.
+  check:
+    name: Check the version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Releases are cut from main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "run this from main, not $GITHUB_REF" >&2
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the version can be released
+        env:
+          VERSION: ${{ inputs.version }}
+        run: .github/release.sh --check "$VERSION"
+
+  test:
+    name: Test
+    needs: check
+    uses: ./.github/workflows/ci.yml
+
+  prove:
+    name: Prove the release
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build both modules as a consumer would
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          .github/release.sh "$VERSION"
+
+  publish:
+    name: Publish the tags
+    needs: prove
+    if: ${{ !inputs.dry-run }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Holds the run for approval, where the environment has a required
+    # reviewer. That is a repository setting: GitHub creates an environment
+    # nobody configured, with no protection at all.
+    environment: release
+    permissions:
+      contents: write # Push the two tags.
+    steps:
+      # The commit the run started from, whatever has merged since.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Tag both modules and push the tags together
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          .github/release.sh --keep "$VERSION"
+          git push --atomic origin "refs/tags/$VERSION" "refs/tags/docker/$VERSION"
+
+  # Called rather than left to the tag push: a tag pushed with the
+  # workflow's own token starts no other workflow.
+  verify:
+    name: Verify
+    needs: publish
+    uses: ./.github/workflows/release-verify.yml
+    with:
+      version: ${{ inputs.version }}

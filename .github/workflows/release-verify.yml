@@ -10,6 +10,16 @@
 name: Verify release
 
 on:
+  # How a release reaches this: release.yml calls it once the tags are
+  # pushed, because a tag pushed with a workflow's own token starts no
+  # workflow by itself.
+  workflow_call:
+    inputs:
+      version:
+        description: The version to verify, e.g. v0.2.0
+        required: true
+        type: string
+  # A tag pushed by hand still gets checked.
   push:
     tags:
       - 'v*'
@@ -35,14 +45,20 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # The version reaches the scripts below through the environment:
+      # interpolating what somebody typed into a script would run it.
       - name: Work out which version to verify
-        id: version
+        env:
+          REQUESTED: ${{ inputs.version }}
         run: |
-          if [ -n "${{ inputs.version }}" ]; then
-            echo "value=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "value=${GITHUB_REF_NAME#docker/}" >> "$GITHUB_OUTPUT"
+          version=${REQUESTED:-${GITHUB_REF_NAME#docker/}}
+
+          if [[ ! $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "version must look like v1.2.3, got $version" >&2
+            exit 1
           fi
+
+          echo "VERSION=$version" >> "$GITHUB_ENV"
 
       - name: Resolve the core module from the proxy
         run: |
@@ -64,7 +80,7 @@ jobs:
 
           func main() {}
           EOF
-          go get "github.com/ruffel/invoke@${{ steps.version.outputs.value }}"
+          go get "github.com/ruffel/invoke@$VERSION"
           go mod tidy
           go build ./...
 
@@ -82,7 +98,7 @@ jobs:
 
           func main() {}
           EOF
-          go get "github.com/ruffel/invoke/docker@${{ steps.version.outputs.value }}"
+          go get "github.com/ruffel/invoke/docker@$VERSION"
           go mod tidy
           go build ./...
 
@@ -90,9 +106,9 @@ jobs:
         if: startsWith(github.ref_name, 'docker/') || inputs.version != ''
         run: |
           cd /tmp/verify-docker
-          resolved=$(go list -m github.com/ruffel/invoke)
+          resolved=$(go list -m -f '{{.Version}}' github.com/ruffel/invoke)
           echo "$resolved"
-          case "$resolved" in
-            *"${{ steps.version.outputs.value }}") ;;
-            *) echo "submodule resolved $resolved, expected ${{ steps.version.outputs.value }}" >&2; exit 1 ;;
-          esac
+          if [ "$resolved" != "$VERSION" ]; then
+            echo "submodule resolved $resolved, expected $VERSION" >&2
+            exit 1
+          fi

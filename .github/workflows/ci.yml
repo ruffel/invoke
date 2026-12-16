@@ -11,6 +11,8 @@ on:
   # So the suite can be re-run against an unchanged tree, which is the
   # first thing anyone reaches for when a failure looks intermittent.
   workflow_dispatch:
+  # So a release runs these same checks, through release.yml.
+  workflow_call:
 
 permissions:
   contents: read

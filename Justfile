@@ -133,76 +133,20 @@ tidy-check:
     go mod tidy -diff
     cd docker && GOWORK=off go mod tidy -diff
 
-# Point the submodule at the core module's VERSION, once that is tagged
-# and pushed, and commit the change (e.g. v1.2.0).
+# Prove a release of both modules without publishing it (e.g. v1.4.0).
 #
-# This is the release's middle step: skipped, it publishes a submodule
-# that still requires the previous core release. It refuses to run before
-# the core tag exists, tidies against the published module the way a
-# consumer resolves it, checks the result, and commits the two files it
-# changed and nothing else. Pushing stays a separate, deliberate step.
-release-repoint VERSION:
-    #!/usr/bin/env bash
-    set -euo pipefail
+# Tags the commit checked out, builds both modules from those tags the way
+# a consumer would, and removes the tags again. Uncommitted changes are not
+# part of it. The release itself is cut by the Release workflow, which runs
+# the same script; see RELEASING.md.
+release-prove VERSION:
+    .github/release.sh "{{VERSION}}"
 
-    if [[ ! "{{VERSION}}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-        echo "version must look like v1.2.3, got {{VERSION}}" >&2
-        exit 1
-    fi
-
-    if ! git rev-parse -q --verify "refs/tags/{{VERSION}}" >/dev/null; then
-        echo "no tag {{VERSION}}: tag and push the core module first" >&2
-        exit 1
-    fi
-
-    if ! git diff --quiet -- docker/go.mod docker/go.sum || ! git diff --cached --quiet -- docker/go.mod docker/go.sum; then
-        echo "docker/go.mod or docker/go.sum has uncommitted changes; commit or discard them first" >&2
-        exit 1
-    fi
-
-    (cd docker && go mod edit -require=github.com/ruffel/invoke@{{VERSION}} && GOWORK=off go mod tidy)
-
-    just release-check {{VERSION}}
-
-    if git diff --quiet -- docker/go.mod docker/go.sum; then
-        echo "docker/go.mod already requires {{VERSION}}; nothing to commit"
-        exit 0
-    fi
-
-    git commit -m "build(docker): Require the core module at {{VERSION}}" -- docker/go.mod docker/go.sum
-
-    echo "committed; push main, then tag docker/{{VERSION}}"
-
-# Check the tree is ready to be tagged as VERSION (e.g. v1.2.0).
+# Point main's copy of the submodule at a released core VERSION.
 #
-# The submodule pins the core module by version, and during development
-# that pin points at whatever already exists — which is the previous
-# release, carrying the previous API. Tagging without repointing it would
-# publish a submodule that compiles here and nowhere else. This refuses to
-# let that happen.
-release-check VERSION:
-    #!/usr/bin/env bash
-    set -euo pipefail
-
-    if [[ ! "{{VERSION}}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-        echo "version must look like v1.2.3, got {{VERSION}}" >&2
-        exit 1
-    fi
-
-    pinned=$(go mod edit -json docker/go.mod \
-        | python3 -c 'import json,sys; print(next((r["Version"] for r in (json.load(sys.stdin).get("Require") or []) if r["Path"]=="github.com/ruffel/invoke"), ""))')
-
-    if [[ "$pinned" != "{{VERSION}}" ]]; then
-        echo "docker/go.mod requires github.com/ruffel/invoke ${pinned:-<nothing>}, expected {{VERSION}}" >&2
-        echo "run: cd docker && go mod edit -require=github.com/ruffel/invoke@{{VERSION}}" >&2
-        exit 1
-    fi
-
-    for f in go.mod docker/go.mod; do
-        if grep -qE '^\s*replace ' "$f"; then
-            echo "$f contains a replace directive, which a released module must not" >&2
-            exit 1
-        fi
-    done
-
-    echo "ready to tag {{VERSION}} and docker/{{VERSION}}"
+# Not part of releasing: the submodule's tag already requires the core it
+# was released with. Main needs this only before the submodule can use
+# what that core release added. Commit the result on a branch, as any
+# other change.
+docker-require VERSION:
+    cd docker && go mod edit -require="github.com/ruffel/invoke@{{VERSION}}" && GOWORK=off go mod tidy

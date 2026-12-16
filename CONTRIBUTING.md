@@ -99,8 +99,8 @@ import the core's `internal/` packages for mechanism — it uses
 holds for anything added to the core's exported API. A shared mechanism
 therefore reaches the core providers first and the docker module one
 release later; until then the module keeps a copy of its own, with a
-comment naming what it mirrors, and the release's repoint step is the
-cue to replace it. Policy stays exported in the root package, so a
+comment naming what it mirrors, and raising main's core requirement
+with `just docker-require` is the cue to replace it. Policy stays exported in the root package, so a
 provider outside this repository can reach the same answers.
 `invoketest` is public for the same reason, and the parity test lives in
 `docker/` because only that module can import every provider.

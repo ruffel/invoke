@@ -9,101 +9,81 @@ This repository holds two modules:
 They are released together and share a version number. The versioning
 policy itself is in the README, under Stability.
 
-## Why it takes two stages
+## Cutting a release
+
+Run the **Release** workflow from `main`, from the repository's Actions
+tab or with `gh`. It publishes nothing unless told to, so start with a dry
+run:
+
+```sh
+gh workflow run release.yml --ref main -f version=v1.4.0
+```
+
+The draft release, which release-drafter keeps current as pull requests
+merge, names the version to use: `gh release list` shows it. When the dry
+run passes, cut the release:
+
+```sh
+gh workflow run release.yml --ref main -f version=v1.4.0 -f dry-run=false
+```
+
+The run:
+
+1. checks the version is well formed, unused, and newer than the last;
+2. runs everything CI runs, the integration lanes included;
+3. tags both modules locally and builds a consumer of them;
+4. waits for approval, then pushes both tags together or neither;
+5. builds a consumer again, this time from the public module proxy.
+
+Then publish the draft release, attached to the `v1.4.0` tag.
+Release-drafter rewrites the draft on every push to main, so apply any
+edited notes just before publishing rather than earlier.
+
+`just release-prove v1.4.0` runs step 3 alone on your own machine, against
+the commit checked out, and leaves no tags behind.
+
+## Where the tags point
 
 The submodule depends on the core module, and Go resolves that dependency
 by version rather than by directory. During development the two find each
 other through `go.work`, which a consumer does not have; what a consumer
-gets is whatever `docker/go.mod` names.
+gets is whatever `docker/go.mod` names. A submodule tagged without
+changing that compiles in this repository and nowhere else, because it
+still names the previous core release.
 
-So the core module has to exist at a version before the submodule can
-point at it. The order is therefore fixed:
+So `vX.Y.Z` is the commit on main the workflow ran from, and
+`docker/vX.Y.Z` is a child of it that changes only `docker/go.mod` and
+`docker/go.sum`, to require that core version. The child is never merged:
+nothing on main has to change for a release, and there is no moment when
+one module is published and the other is not. `.github/release.sh` makes
+both, and says how it learns the core's checksum before the core is
+public.
 
-1. Tag the core module.
-2. Repoint `docker/go.mod` at that tag, and commit.
-3. Tag the submodule at that commit.
+Main's own `docker/go.mod` therefore goes on naming an older core release.
+Raise it with `just docker-require v1.4.0`, in an ordinary pull request,
+when the submodule needs something that release added.
 
-Skipping step 2 publishes a submodule that compiles in this repository
-and nowhere else, because it would still name the *previous* release —
-carrying the previous API. `just release-check` refuses a tree whose
-submodule names any other version, and `just release-repoint` runs it
-before committing the repoint.
+## Repository settings it relies on
 
-## Procedure
+- An environment named `release`, with a required reviewer and limited to
+  the `main` branch. Without one GitHub creates it unprotected, and step 4
+  does not wait.
+- A tag ruleset that blocks updating and deleting `v*` and `docker/v*`.
 
-Replace `v1.2.0` throughout with the version being released. The draft
-release, which release-drafter keeps current as pull requests merge,
-names it: `gh release list` shows the draft.
+## If something goes wrong
 
-Both tags are pushed by hand, below. The draft does not create either:
-it is published last, against the core tag that already exists.
+Nothing is public until step 4, so a failure before it needs only a fix
+and another run.
 
-```sh
-# 0. Everything green, including the lanes that need a container runtime.
-just check
-just test-integration
-
-# 1. Tag the core module.
-git tag v1.2.0
-git push ruffel v1.2.0
-
-# 2. Repoint the submodule, tidy it, and commit.
-#
-# Tidying only becomes possible here: until the core module is published
-# there is no version for the submodule to resolve. The recipe refuses
-# to run before the tag exists, runs release-check on the result, and
-# commits only docker/go.mod and docker/go.sum.
-just release-repoint v1.2.0
-git push ruffel main
-
-# 3. Tag the submodule.
-git tag docker/v1.2.0
-git push ruffel docker/v1.2.0
-```
-
-Then publish the draft release, attached to the `v1.2.0` tag.
-Release-drafter rewrites the draft on every push to main, the repoint
-commit included, so apply any edited notes just before publishing rather
-than earlier.
-
-## Verifying the release
-
-Tags are effectively permanent once the module proxy has seen them, so
-check from outside the repository rather than trusting the local build:
+After it, a version is permanent: the proxy keeps serving it whatever
+becomes of the tag. Publish a corrected patch version instead, and add the
+bad version to the `retract` block in go.mod, and in `docker/go.mod`, so
+the go command steers consumers off it. If only the last step failed, the
+proxy may have been slow; check again without a new tag:
 
 ```sh
-cd "$(mktemp -d)"
-go mod init example.com/check
-cat > main.go <<'EOF'
-package main
-
-import (
-	_ "github.com/ruffel/invoke"
-	_ "github.com/ruffel/invoke/docker"
-	_ "github.com/ruffel/invoke/local"
-	_ "github.com/ruffel/invoke/ssh"
-)
-
-func main() {}
-EOF
-go get github.com/ruffel/invoke@v1.2.0
-go get github.com/ruffel/invoke/docker@v1.2.0
-go mod tidy
-go build ./...
+gh workflow run release-verify.yml -f version=v1.4.0
 ```
-
-The program comes first and the tidy before the build: `go get` records
-checksums only for packages something already imports, so a build after
-it alone fails asking for go.sum entries the release does not lack.
-
-The `release-verify` workflow does exactly this on every tag push, so it
-runs whether or not anyone remembers to. To re-check a published version
-without a new tag, run it by hand:
-`gh workflow run release-verify.yml -f version=v1.2.0`.
-
-If it fails, the tag cannot be withdrawn — the proxy keeps serving it.
-Publish a corrected patch version instead, and add the bad version to
-the `retract` block in go.mod so the go command steers consumers off it.
 
 ## History on the proxy
 
