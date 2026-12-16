@@ -69,6 +69,7 @@ type defects struct {
 	plainMissingBinary  bool // strip ErrNotFound from missing-binary failures
 	plainWorkdirError   bool // strip ErrInvalidWorkdir from workdir failures
 	plainLookPathError  bool // strip ErrNotFound from LookPath failures
+	plainMissingSource  bool // strip fs.ErrNotExist from a transfer whose source is missing
 	launderTerminal     bool // dress a terminal outcome up as a retryable transport failure
 	launderWriteFailure bool // report a caller's failed writer as a retryable transport failure
 
@@ -296,7 +297,7 @@ func (m *misbehaveEnv) Upload(ctx context.Context, localPath, remotePath string,
 		}
 	}
 
-	return err
+	return m.stripNotExist(err)
 }
 
 // forceDirModes applies mode to every directory under root — the
@@ -327,7 +328,7 @@ func (m *misbehaveEnv) Download(ctx context.Context, remotePath, localPath strin
 		_ = os.WriteFile(localPath, []byte("CLOBBERED"), 0o600)
 	}
 
-	return err
+	return m.stripNotExist(err)
 }
 
 func (m *misbehaveEnv) OS() invoke.TargetOS {
@@ -590,6 +591,16 @@ func (m *misbehaveEnv) substituteSource(localPath string) (string, func(), error
 	}
 
 	return localPath, func() {}, nil
+}
+
+// stripNotExist is the plainMissingSource defect, docker's old behaviour:
+// a missing source reported as something other than a missing file.
+func (m *misbehaveEnv) stripNotExist(err error) error {
+	if err != nil && m.d.plainMissingSource && errors.Is(err, fs.ErrNotExist) {
+		return errors.New(err.Error())
+	}
+
+	return err
 }
 
 // misreportCanceledUpload applies the defects that act on a canceled
@@ -1017,6 +1028,7 @@ func defectCatalog() []defectCase {
 		{name: "progress by bare name", contract: "transfer/progress-reports-totals", defects: defects{baseNameProgress: true}},
 		{name: "download progress by bare name", contract: "transfer/download-progress-reports-totals", defects: defects{baseNameProgress: true}},
 		{name: "destroy download on failure", contract: "transfer/download-failure-preserves-destination", defects: defects{destroyDownloadOnFailure: true}},
+		{name: "missing source not a missing file", contract: "transfer/missing-source-does-not-exist", defects: defects{plainMissingSource: true}},
 		{name: "uploaded tree replaces the destination", contract: "transfer/tree-upload-merges-into-existing", defects: defects{replaceTrees: true}},
 		{name: "downloaded tree replaces the destination", contract: "transfer/download-merges-into-existing", defects: defects{replaceTrees: true}},
 		{name: "transfer ignores cancel", contract: "transfer/canceled-before-start-does-nothing", defects: defects{transferIgnoresCancel: true}},

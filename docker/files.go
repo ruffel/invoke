@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -327,15 +328,35 @@ func (e *Environment) removeRemote(dir string) {
 }
 
 // classifyTransfer folds a daemon failure into the package taxonomy.
+//
+// A path the daemon cannot find is reported as fs.ErrNotExist, as every
+// other provider reports a missing file. It matches invoke.ErrNotFound
+// too, which is what this provider used to report, so a caller that
+// checks for that still finds it.
 func classifyTransfer(err error) error {
 	msg := err.Error()
 
 	switch {
 	case strings.Contains(msg, "no such file or directory"),
 		strings.Contains(msg, "Could not find the file"):
-		return fmt.Errorf("%s: %w", msg, invoke.ErrNotFound)
+		return &notExistError{err: err}
 
 	default:
 		return &invoke.TransportError{Op: "archive", Err: err}
 	}
+}
+
+// notExistError reports a path the daemon could not find. Its message is
+// the daemon's own, which names the path; it matches fs.ErrNotExist and,
+// for callers written against earlier releases, invoke.ErrNotFound.
+type notExistError struct {
+	err error
+}
+
+func (e *notExistError) Error() string {
+	return e.err.Error()
+}
+
+func (e *notExistError) Unwrap() []error {
+	return []error{e.err, fs.ErrNotExist, invoke.ErrNotFound}
 }
