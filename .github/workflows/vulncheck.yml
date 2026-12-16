@@ -40,6 +40,9 @@ jobs:
       - name: Scan the core module
         run: go run "golang.org/x/vuln/cmd/govulncheck@$(cat .govulncheck-version)" ./...
       # With the workspace on, so the core module scanned beneath it is
-      # this tree's rather than the release the submodule names.
+      # this tree's rather than the release the submodule names. Run even
+      # when the core scan failed, so a finding in one module cannot hide
+      # one in the other; the job still fails.
       - name: Scan the docker module
+        if: ${{ !cancelled() }}
         run: cd docker && go run "golang.org/x/vuln/cmd/govulncheck@$(cat ../.govulncheck-version)" ./...
