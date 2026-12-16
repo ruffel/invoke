@@ -113,7 +113,7 @@ func TestScratchProbeRefusesADirectoryAnotherAccountOwns(t *testing.T) {
 	}
 
 	bin := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(bin, "id"), []byte("#!/bin/sh\necho 99999\n"), 0o700)) //nolint:gosec // The stand-in must be executable.
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "id"), []byte("#!/bin/sh\necho 99999\n"), 0o700))
 
 	tmpdir := t.TempDir()
 
