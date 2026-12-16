@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -140,10 +141,10 @@ func TestNewReturnsWhenTheServerFallsSilentAfterLogin(t *testing.T) {
 	}
 }
 
-// TestCallsReturnWhenTheServerFallsSilent checks Start and LookPath give up
-// when their context ends, on a connection whose server has stopped
-// answering. Probing is disabled, so nothing but the context can end the
-// wait.
+// TestCallsReturnWhenTheServerFallsSilent checks Start, LookPath and the
+// transfers give up when their context ends, on a connection whose server
+// has stopped answering. Probing is disabled, so nothing but the context
+// can end the wait.
 func TestCallsReturnWhenTheServerFallsSilent(t *testing.T) {
 	t.Parallel()
 
@@ -163,6 +164,17 @@ func TestCallsReturnWhenTheServerFallsSilent(t *testing.T) {
 			_, err := env.LookPath(ctx, "true")
 
 			return err
+		}},
+		{name: "Upload", call: func(ctx context.Context, env *ssh.Environment) error {
+			src := filepath.Join(t.TempDir(), "file.txt")
+			if err := os.WriteFile(src, []byte("payload"), 0o600); err != nil {
+				return err
+			}
+
+			return env.Upload(ctx, src, "file.txt")
+		}},
+		{name: "Download", call: func(ctx context.Context, env *ssh.Environment) error {
+			return env.Download(ctx, "file.txt", filepath.Join(t.TempDir(), "file.txt"))
 		}},
 	}
 

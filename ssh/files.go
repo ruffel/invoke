@@ -58,11 +58,11 @@ func (e *Environment) Download(ctx context.Context, remotePath, localPath string
 // folds the outcome into the package taxonomy.
 //
 // Setup and copy both run on their own goroutine so cancellation is
-// honored throughout: pkg/sftp offers no per-operation context and its
-// version handshake is itself a blocking round trip, so a stalled
-// connection would otherwise pin the call until TCP gave up. Tearing the
-// session down from here is what unblocks it, once the copy has had the
-// chance to unwind over it.
+// honored throughout: pkg/sftp offers no per-operation context, and
+// opening the session, starting the subsystem and the version handshake
+// are each a round trip a server can leave unanswered. Once ctx ends the
+// call returns after the copy has had the chance to unwind, or the server
+// has gone quiet, and does not wait for the server to agree; see unwind.
 //
 // The transfer runs for the life of the Environment: Close cancels it and
 // waits for it to unwind before the connection goes, so a stopped copy
@@ -245,16 +245,23 @@ func (s *sftpSession) started() bool {
 // waited for, and the session is pulled from under it only once the
 // server has been silent for idle, which is the one state waiting cannot
 // resolve.
+//
+// The teardown is not waited for. Closing the session is itself a
+// message the silent server would have to answer, and until the
+// connection goes nothing releases a round trip that server has left
+// pending — opening the session, starting the subsystem, or the copy's
+// own requests. So the setup or copy still in flight is left to end when
+// the keepalive or Close drops the connection, and anything it opens
+// after this is refused by adoptSession or adoptClient and closed.
 func (s *sftpSession) unwind(done <-chan transferResult, idle time.Duration) {
 	// Before the client exists there is no copy holding the session and
-	// no temp file to remove: the round trip in flight is the subsystem
-	// handshake, which only teardown can end.
+	// no temp file to remove: the round trip in flight is part of setup,
+	// which only teardown can end.
 	if s.started() && !wentSilent(done, s.idleFor, idle) {
 		return
 	}
 
-	s.close()
-	<-done
+	s.abandon()
 }
 
 // wentSilent waits for the copy to finish, reporting true instead if the
@@ -325,28 +332,41 @@ func (s *sftpSession) adoptClient(client *sftp.Client) bool {
 // close tears the transfer's session down. It is idempotent and safe to
 // call while setup is still in flight.
 func (s *sftpSession) close() {
+	s.detach()()
+}
+
+// abandon tears the transfer's session down without waiting for the
+// server, which may never answer. Once it returns, a later close returns
+// at once rather than waiting where abandon would not.
+func (s *sftpSession) abandon() {
+	go s.detach()()
+}
+
+// detach marks the session closed and returns what tears down whatever
+// it held, which does nothing if an earlier call already took it.
+func (s *sftpSession) detach() func() {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 
 	if s.closed {
-		s.mu.Unlock()
-
-		return
+		return func() {}
 	}
 
 	s.closed = true
 	client, session := s.client, s.session
-	s.mu.Unlock()
 
-	// The session goes first. The client's Close waits for its receive
-	// loop, which is reading from the server and ends only when the
-	// server answers or the channel closes: on a server that has stopped
-	// answering, closing the client first waits forever.
-	if session != nil {
-		_ = session.Close()
-	}
+	return func() {
+		// The session goes first. The client's Close waits for its
+		// receive loop, which is reading from the server and ends only
+		// when the server answers or the channel closes: on a server that
+		// has stopped answering, closing the client first waits forever.
+		if session != nil {
+			_ = session.Close()
+		}
 
-	if client != nil {
-		_ = client.Close()
+		if client != nil {
+			_ = client.Close()
+		}
 	}
 }
 
