@@ -24,6 +24,10 @@ type process struct {
 	// the file route is in use; empty otherwise.
 	envFile string
 
+	// delivery is what the server said about the delivery guard, asked
+	// once the session has ended with the guard's status.
+	delivery deliveryVerdict
+
 	// stdout and stderr deliver to the caller's writers, and remember
 	// whether they stopped taking output.
 	stdout, stderr *output.Sink
@@ -277,6 +281,13 @@ func (p *process) doWait() {
 	p.waitReturned.Store(true)
 
 	duration := time.Since(p.started)
+
+	// The guard's status is the command's to use too, so the server is
+	// asked which it was, before anything reads it.
+	if p.envFile != "" && reportedStatus(err) == envDeliveryFailed {
+		p.delivery = p.env.askDelivery(p.envFile)
+	}
+
 	p.result, p.waitErr = p.mapOutcome(err, duration)
 
 	// The command ran to a clean exit, but the caller did not get all
@@ -438,15 +449,11 @@ func (p *process) mapOutcome(err error, duration time.Duration) (invoke.Result, 
 // constructed *ssh.ExitError can reproduce — can be pinned directly.
 func (p *process) attribute(err error, sig invoke.Signal, signaled bool, duration time.Duration) (invoke.Result, error) {
 	if !signaled {
-		// The guard's status is reserved on the file route: it says the
-		// environment file could not be read, so the command was never
-		// started — which is precisely what makes the failure safe to
-		// retry.
+		// On the file route the guard's status is the command's to use
+		// too; what the server said about the guard's marker decides.
 		if p.envFile != "" && reportedStatus(err) == envDeliveryFailed {
-			return invoke.Result{ExitCode: -1, Duration: duration}, &invoke.TransportError{
-				Op: "env",
-				Err: errors.New(
-					"the environment file could not be read before the command ran, so the command was not started"),
+			if res, outcome, decided := envGuardOutcome(p.delivery, duration); decided {
+				return res, outcome
 			}
 		}
 

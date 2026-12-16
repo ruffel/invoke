@@ -3,6 +3,7 @@ package ssh
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -26,15 +27,88 @@ import (
 // use a file — a read-only target, say — can opt into carrying them on the
 // command line instead, where every account on the host can read them.
 
-// envDeliveryFailed is the exit status reporting that the environment
-// file could not be read, so the command was not run.
+// envDeliveryFailed is the exit status the delivery guard ends the
+// session with when the environment file cannot be read, so the command
+// was not run.
 //
-// The status is reserved on the file-delivery route: unlike the pre-check
-// statuses, which run in an exec of their own, this one shares the
-// command's session, so a command of its own exiting 93 under that route
-// is read as a delivery failure. WithCommandLineEnv avoids the file and
-// with it the reservation.
+// It shares the command's session, so a command that ran can exit 93 of
+// its own accord. The guard therefore also leaves a marker beside the file
+// before it exits, under a name the command never learns, and a 93 is read
+// as the guard's only when the marker is there; see deliveryVerdict.
 const envDeliveryFailed = 93
+
+// undeliveredSuffix names the marker the delivery guard leaves beside the
+// file it could not read.
+const undeliveredSuffix = ".undelivered"
+
+// deliveryVerdict is what the server said, after a session ended with
+// envDeliveryFailed, about whether the delivery guard left its marker.
+type deliveryVerdict int
+
+const (
+	// deliveryUnchecked is a session nobody has asked about yet. It is
+	// read as deliveryUnknown.
+	deliveryUnchecked deliveryVerdict = iota
+
+	// deliveryMade means the marker is absent: the guard let the command
+	// run, and the 93 is the command's own.
+	deliveryMade
+
+	// deliveryFailed means the marker is there: the guard ended the
+	// session before the command ran.
+	deliveryFailed
+
+	// deliveryUnknown means the server could not be asked.
+	deliveryUnknown
+)
+
+// askDelivery asks the server whether the delivery guard for path left
+// its marker, and removes the marker if so. It is detached from any
+// caller's context, as removeRemoteFile is: the outcome it decides has
+// already happened.
+func (e *Environment) askDelivery(path string) deliveryVerdict {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(context.Background()), cleanupTimeout)
+	defer cancel()
+
+	marker := quoteArg(path + undeliveredSuffix)
+
+	_, code, err := e.runRaw(ctx, "[ -e "+marker+" ] || exit 1; rm -f "+marker)
+
+	switch {
+	case err != nil:
+		return deliveryUnknown
+	case code == 0:
+		return deliveryFailed
+	case code == 1:
+		return deliveryMade
+	default:
+		return deliveryUnknown
+	}
+}
+
+// envGuardOutcome decides what a status of envDeliveryFailed on the file
+// route means, given the verdict on the guard's marker. It reports false
+// when the status is the command's own, to be read as any other exit is.
+func envGuardOutcome(verdict deliveryVerdict, duration time.Duration) (invoke.Result, error, bool) { //nolint:revive // The flag distinguishes "the command's own" from a decided outcome.
+	switch verdict {
+	case deliveryMade:
+		return invoke.Result{}, nil, false
+
+	case deliveryFailed:
+		// The guard says the command was never started, which is
+		// precisely what makes the failure safe to retry.
+		return invoke.Result{ExitCode: -1, Duration: duration}, &invoke.TransportError{
+			Op:  "env",
+			Err: errors.New("the environment file could not be read before the command ran, so the command was not started"),
+		}, true
+
+	default:
+		return invoke.Result{ExitCode: -1, Duration: duration}, fmt.Errorf(
+			"ssh: wait: the session ended with status %d, which is both the command's to use and how the "+
+				"environment file reports it could not be read, and the server could not be asked which, "+
+				"so the command may or may not have run", envDeliveryFailed), true
+	}
+}
 
 // cleanupTimeout bounds the best-effort removal of a delivery file.
 const cleanupTimeout = 10 * time.Second
@@ -181,7 +255,11 @@ func exportPrologue(pairs []string) string {
 // the command runs, so it exists only for the moment in between.
 //
 // Failing to read it exits rather than running the command without its
-// environment, which is the outcome this whole route exists to avoid.
+// environment, which is the outcome this whole route exists to avoid. It
+// leaves a marker first, which is what tells that exit apart from the
+// command's own; see envDeliveryFailed. The marker is made by true, an
+// ordinary built-in: a redirection that fails on a special one, such as
+// colon, would end the shell with some other status.
 // The readability test stands on its own ahead of the source: dot is a
 // special built-in, and a POSIX shell aborts outright when one fails,
 // skipping any || that was waiting to catch it — the guard would never
@@ -195,7 +273,8 @@ func exportPrologue(pairs []string) string {
 func sourcePrologue(path string) string {
 	quoted := quoteArg(path)
 
-	return "[ -r " + quoted + " ] || exit " + strconv.Itoa(envDeliveryFailed) + "; " +
+	return "[ -r " + quoted + " ] || { true 2>/dev/null >" + quoteArg(path+undeliveredSuffix) +
+		"; exit " + strconv.Itoa(envDeliveryFailed) + "; }; " +
 		"__invoke_path=$PATH; . " + quoted + "; " +
 		"__invoke_caller_path=$PATH; PATH=$__invoke_path; rm -f " + quoted + "; " +
 		"PATH=$__invoke_caller_path; unset __invoke_path __invoke_caller_path; "

@@ -41,6 +41,58 @@ func TestDefaultEnvRouteKeepsValuesOffTheCommandLine(t *testing.T) {
 	assert.Contains(t, script, "export TOKEN=", "they must be exported to survive the exec")
 }
 
+// TestExit93OnTheFileRouteIsReadByTheGuardsMarker pins what a status of
+// 93 on the file route means, once the server has been asked whether the
+// delivery guard left its marker.
+//
+// The guard exits 93 when the file cannot be read, so the command never
+// ran and a retry is safe. A command that ran can exit 93 of its own
+// accord, and a retry would run it again. Only the marker tells them
+// apart, and when the server cannot be asked, the outcome is unknown.
+func TestExit93OnTheFileRouteIsReadByTheGuardsMarker(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		verdict   deliveryVerdict
+		decided   bool
+		retryable bool
+	}{
+		{name: "the guard fired", verdict: deliveryFailed, decided: true, retryable: true},
+		{name: "the command exited 93 itself", verdict: deliveryMade, decided: false},
+		{name: "the server could not be asked", verdict: deliveryUnknown, decided: true},
+		{name: "never asked", verdict: deliveryUnchecked, decided: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			result, err, decided := envGuardOutcome(tt.verdict, time.Second)
+			require.Equal(t, tt.decided, decided, "decided here rather than read as the command's own exit")
+
+			if !decided {
+				return
+			}
+
+			require.Error(t, err)
+			assert.Equal(t, -1, result.ExitCode, "an outcome that is not the command's own carries no exit code")
+
+			var transportErr *invoke.TransportError
+
+			assert.Equal(t, tt.retryable, errors.As(err, &transportErr), "retryable: %v", err)
+
+			var exitErr *invoke.ExitError
+
+			assert.NotErrorAs(t, err, &exitErr, "the guard's status must not be dressed as the command's own exit")
+
+			if !tt.retryable {
+				assert.ErrorContains(t, err, "may or may not", "an unknown outcome must say so")
+			}
+		})
+	}
+}
+
 // TestCommandLineEnvRouteCarriesValuesAndSaysSo pins the opt-in route's
 // cost: the values really are on the command line, which is the whole
 // reason it is not the default.
