@@ -5,8 +5,10 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/ruffel/invoke"
@@ -23,9 +25,11 @@ import (
 //
 // Refused variables are therefore written to a file only the login user
 // can read, which the command line sources and deletes before running the
-// command. The values never reach an argument vector. A caller who cannot
-// use a file — a read-only target, say — can opt into carrying them on the
-// command line instead, where every account on the host can read them.
+// command. The values never reach an argument vector. The file goes in
+// the first directory the login user can write, found once per
+// Environment; see scratchDir. A caller who cannot use a file — a
+// read-only target, say — can opt into carrying them on the command line
+// instead, where every account on the host can read them.
 
 // envDeliveryFailed is the exit status the delivery guard ends the
 // session with when the environment file cannot be read, so the command
@@ -142,20 +146,131 @@ func (e *Environment) deliverEnv(ctx context.Context, session *ssh.Session, env 
 		return exportPrologue(refused), "", nil
 	}
 
-	// A name no concurrent command, and no attacker, can predict: a
-	// predictable name is one that can be created first, so the file
-	// would be written to something somebody else owns.
-	path := "/tmp/.invoke-env-" + rand.Text()
-
-	if err := e.writeRemoteFile(ctx, path, exportScript(refused)); err != nil {
-		return "", "", fmt.Errorf(
+	notDelivered := func(err error) error {
+		return fmt.Errorf(
 			"ssh: start: the server refused %s and they could not be delivered by file either; "+
 				"pass WithCommandLineEnv to send them on the command line, where every account "+
 				"on the host can read them: %w",
 			strings.Join(refusedNames(refused), ", "), err)
 	}
 
-	return sourcePrologue(path), path, nil
+	dir, err := e.scratchDir(ctx)
+	if err != nil {
+		return "", "", notDelivered(err)
+	}
+
+	// A name no concurrent command, and no attacker, can predict: a
+	// predictable name is one that can be created first, so the file
+	// would be written to something somebody else owns.
+	file := path.Join(dir, ".invoke-env-"+rand.Text())
+
+	if err := e.writeRemoteFile(ctx, file, exportScript(refused)); err != nil {
+		return "", "", notDelivered(err)
+	}
+
+	return sourcePrologue(file), file, nil
+}
+
+// scratchCache remembers the directory the file route writes in, once a
+// probe has found one; see scratchDir.
+type scratchCache struct {
+	mu  sync.Mutex
+	dir string
+}
+
+// get returns the remembered directory, or asks probe for one and
+// remembers what it finds.
+//
+// The lock is not held while probe runs, so a caller whose context ends
+// is never kept waiting on someone else's round trip. Callers who arrive
+// together before anything is remembered may each probe; every probe
+// names its own entry, so they cannot trip over one another, and the
+// first answer stored is the one every later caller gets. A failure is
+// not remembered: it may be the caller's context ending, or a full disk
+// that will not stay full, and the next command asks again.
+func (c *scratchCache) get(ctx context.Context, probe func(context.Context) (string, error)) (string, error) {
+	c.mu.Lock()
+	dir := c.dir
+	c.mu.Unlock()
+
+	if dir != "" {
+		return dir, nil
+	}
+
+	found, err := probe(ctx)
+	if err != nil {
+		return "", err
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.dir == "" {
+		c.dir = found
+	}
+
+	return c.dir, nil
+}
+
+// errNoScratch reports that no candidate directory could be written.
+var errNoScratch = errors.New(
+	"no directory the login user can write was found among $TMPDIR, /tmp, /var/tmp, /dev/shm, /run and $HOME")
+
+// scratchDir returns a directory the login user can create files in,
+// for the delivery file, probing the server the first time it is needed.
+//
+// A fixed /tmp is not always writable: a read-only root filesystem takes
+// it with it, and some hosts give each login a TMPDIR of its own instead.
+// When no candidate can be written the route fails, rather than run the
+// command without the variables it was given.
+func (e *Environment) scratchDir(ctx context.Context) (string, error) {
+	return e.scratch.get(ctx, func(ctx context.Context) (string, error) {
+		out, code, err := e.runRaw(ctx, scratchProbeScript(rand.Text()))
+
+		return pickScratch(out, code, err)
+	})
+}
+
+// pickScratch reads the scratch probe's answer. A login whose shell
+// start-up files print something can put text ahead of it, so the
+// answer is the last line, and it must be an absolute path.
+func pickScratch(out string, code int, err error) (string, error) {
+	if err != nil {
+		return "", err
+	}
+
+	if code != 0 {
+		return "", errNoScratch
+	}
+
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+
+	dir := lines[len(lines)-1]
+	if !strings.HasPrefix(dir, "/") {
+		return "", fmt.Errorf("the probe for a writable directory answered %q, which is not an absolute path", dir)
+	}
+
+	return dir, nil
+}
+
+// scratchProbeScript prints the first directory the login user can create
+// an entry in, and exits 1 when there is none. name is a name no one else
+// can predict, of letters and digits only.
+//
+// An entry is created to find out, because a directory can be marked
+// writable on a filesystem mounted read-only. The entry is a directory,
+// because mkdir never follows a link: another user of a shared directory
+// cannot plant one at the name and have the probe write through it. A
+// relative directory is skipped, because a command run in another working
+// directory would look for the file somewhere else.
+func scratchProbeScript(name string) string {
+	entry := `"$d/.invoke-probe-` + name + `"`
+
+	return `for d in "${TMPDIR:-}" /tmp /var/tmp /dev/shm /run "${HOME:-}"; do ` +
+		`case "$d" in /*) ;; *) continue ;; esac; ` +
+		`[ -d "$d" ] || continue; ` +
+		`if mkdir ` + entry + ` 2>/dev/null; then rmdir ` + entry + `; printf '%s\n' "$d"; exit 0; fi; ` +
+		`done; exit 1`
 }
 
 // writeRemoteFile creates a file readable only by the login user, with
@@ -180,7 +295,7 @@ func (e *Environment) writeRemoteFile(ctx context.Context, path, content string)
 
 		session.Stdin = strings.NewReader(content)
 
-		if err := session.Run("umask 077; cat > " + quoteArg(path)); err != nil {
+		if err := session.Run(writeFileCommand(path)); err != nil {
 			e.removeRemoteFile(path) //nolint:contextcheck // Cleanup is detached by design; see removeRemoteFile.
 
 			return struct{}{}, &invoke.TransportError{Op: "write", Err: err}
@@ -201,9 +316,19 @@ func (e *Environment) writeRemoteFile(ctx context.Context, path, content string)
 	return err
 }
 
+// writeFileCommand is the command line that writes its input to path,
+// readable by the login user alone.
+//
+// set -C makes the redirection create the file or fail: it never opens
+// one that is already there, nor follows a link planted at the name to a
+// file somebody else chose.
+func writeFileCommand(path string) string {
+	return "set -C; umask 077; cat > " + quoteArg(path)
+}
+
 // removeRemoteFile deletes a file this package created, best effort and
 // detached from any caller context: the outcome the file supported has
-// already been decided, and a secret left in /tmp is worth one more
+// already been decided, and a secret left on disk is worth one more
 // round trip.
 func (e *Environment) removeRemoteFile(path string) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(context.Background()), cleanupTimeout)
@@ -264,6 +389,11 @@ func exportPrologue(pairs []string) string {
 // command's own; see envDeliveryFailed. The marker is made by true, an
 // ordinary built-in: a redirection that fails on a special one, such as
 // colon, would end the shell with some other status.
+// The marker is made under set -C, as the file is, so it never writes
+// through a link planted at its name. That can only refuse a name that
+// is already taken, and then the shell still exits 93 and something is
+// at the name for askDelivery to find, so the verdict stands. The option
+// is set only on the way out, where the command never sees it.
 // The readability test stands on its own ahead of the source: dot is a
 // special built-in, and a POSIX shell aborts outright when one fails,
 // skipping any || that was waiting to catch it — the guard would never
@@ -277,7 +407,7 @@ func exportPrologue(pairs []string) string {
 func sourcePrologue(path string) string {
 	quoted := quoteArg(path)
 
-	return "[ -r " + quoted + " ] || { true 2>/dev/null >" + quoteArg(path+undeliveredSuffix) +
+	return "[ -r " + quoted + " ] || { set -C; true 2>/dev/null >" + quoteArg(path+undeliveredSuffix) +
 		"; exit " + strconv.Itoa(envDeliveryFailed) + "; }; " +
 		"__invoke_path=$PATH; . " + quoted + "; " +
 		"__invoke_caller_path=$PATH; PATH=$__invoke_path; rm -f " + quoted + "; " +

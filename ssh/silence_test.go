@@ -267,10 +267,10 @@ func deliveryFileWritten(t *testing.T, srv *testServer) string {
 	t.Helper()
 
 	for _, line := range srv.recordedExecs() {
-		if _, rest, ok := strings.Cut(line, "cat > '"+envFilePrefix); ok {
-			name, _, _ := strings.Cut(rest, "'")
-
-			return envFilePrefix + name
+		if _, rest, ok := strings.Cut(line, "cat > '"); ok {
+			if m := envFilePattern.FindString(rest); m != "" {
+				return m
+			}
 		}
 	}
 

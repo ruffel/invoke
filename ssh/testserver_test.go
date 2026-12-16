@@ -93,6 +93,15 @@ type testServer struct {
 	// does: something is on disk, and the client was told it failed.
 	failEnvWrites bool
 
+	// loginEnv is added to the environment of every command the server
+	// runs, as a login's own settings are, whether or not the client
+	// asked for anything.
+	loginEnv []string
+
+	// noScratch answers the probe for a writable directory as a host
+	// with none would.
+	noScratch bool
+
 	// blackholed, once set, stops the server answering global requests
 	// while keeping every connection open — a link that silently died.
 	blackholed atomic.Bool
@@ -234,6 +243,20 @@ func (s *testServer) recordedExecs() []string {
 	return append([]string(nil), s.execLines...)
 }
 
+// probesRun counts the probes for a writable directory the server has
+// been asked to run.
+func (s *testServer) probesRun() int {
+	n := 0
+
+	for _, line := range s.recordedExecs() {
+		if strings.Contains(line, scratchProbeEntry) {
+			n++
+		}
+	}
+
+	return n
+}
+
 // serverOption configures a test server before it starts listening.
 type serverOption func(*testServer)
 
@@ -297,6 +320,18 @@ func withRefusedEnvCommandExec() serverOption {
 // after letting it write.
 func withFailedEnvWrites() serverOption {
 	return func(s *testServer) { s.failEnvWrites = true }
+}
+
+// withLoginEnv sets KEY=VALUE pairs in every command's environment, as a
+// login's own settings would, such as a TMPDIR of its own.
+func withLoginEnv(pairs ...string) serverOption {
+	return func(s *testServer) { s.loginEnv = append(s.loginEnv, pairs...) }
+}
+
+// withNoScratch answers the probe for a writable directory as a host on
+// which every candidate is read-only would.
+func withNoScratch() serverOption {
+	return func(s *testServer) { s.noScratch = true }
 }
 
 func withExtraHostKey(signer ssh.Signer) serverOption {
@@ -734,7 +769,7 @@ func (s *testServer) handleSession(channel ssh.Channel, requests <-chan *ssh.Req
 			// Only the command-carrying exec is refused: its prologue
 			// starts with the readability guard. The write and any
 			// cleanup pass, so the orphan is the fix's to remove.
-			if s.refuseEnvCommandExec && strings.Contains(line, envFilePrefix) && strings.Contains(line, "[ -r ") {
+			if s.refuseEnvCommandExec && envFilePattern.MatchString(line) && strings.Contains(line, "[ -r ") {
 				reply(req, false)
 
 				continue
@@ -893,8 +928,11 @@ func (s *testServer) stagedLine(line string) string {
 		// staged.
 		return "echo " + s.unameOutput
 
-	case s.failEnvWrites && strings.Contains(line, "cat > '"+envFilePrefix):
+	case s.failEnvWrites && strings.Contains(line, "cat > '") && envFilePattern.MatchString(line):
 		return line + "; exit 1"
+
+	case s.noScratch && strings.Contains(line, scratchProbeEntry):
+		return "exit 1"
 
 	default:
 		return line
@@ -908,7 +946,7 @@ func (s *testServer) runExec(channel ssh.Channel, state *sessionState, command s
 
 	cmd := exec.Command("/bin/sh", "-c", command) //nolint:noctx // Test server runs the requested command; lifetime is the session.
 
-	cmd.Env = append(os.Environ(), state.env...)
+	cmd.Env = append(append(os.Environ(), s.loginEnv...), state.env...)
 
 	if state.pty {
 		s.runExecWithPTY(channel, state, cmd)
@@ -1088,11 +1126,13 @@ func readString(b []byte) (string, []byte) {
 	return string(b[4 : 4+n]), b[4+n:]
 }
 
-// envFilePrefix is the prefix every delivery file's path carries.
-const envFilePrefix = "/tmp/.invoke-env-"
+// scratchProbeEntry is in the name of the entry the probe for a writable
+// directory creates, and so in its command line.
+const scratchProbeEntry = "/.invoke-probe-"
 
-// envFilePattern matches a delivery file's path inside a command line.
-var envFilePattern = regexp.MustCompile(`/tmp/\.invoke-env-[A-Za-z0-9]+`)
+// envFilePattern matches a delivery file's path inside a command line,
+// in whichever directory the probe chose.
+var envFilePattern = regexp.MustCompile(`(?:/[^\s'/]+)*/\.invoke-env-[A-Za-z0-9]+`)
 
 // removeEnvFilesNamedIn deletes every delivery file a command line
 // names, standing in for a tmp cleaner racing the shell.

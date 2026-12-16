@@ -263,7 +263,10 @@ before there is an `Executor` to do it.
 the variables its `AcceptEnv` setting names, and the stock setting names
 none. Refused variables travel in a file only the login user can read,
 which the command line sources and deletes before the command runs, so
-values never appear in a remote process table. `WithCommandLineEnv` puts
+values never appear in a remote process table. The file goes in the first
+of `$TMPDIR`, `/tmp`, `/var/tmp`, `/dev/shm`, `/run` or the login user's
+home that the user can write; with none of them, the command fails rather
+than run without its variables. `WithCommandLineEnv` puts
 them on the command line instead, where every account on the host can read
 them.
 
