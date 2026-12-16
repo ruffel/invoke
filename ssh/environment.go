@@ -148,21 +148,32 @@ func (e *Environment) Capabilities() invoke.Capabilities {
 }
 
 // LookPath resolves name on the remote host by walking the login PATH.
+//
+// The lookup runs for the life of the Environment, so a Close it races
+// stops it and it fails wrapping ErrClosed, rather than as the retryable
+// transport fault the connection going under it would otherwise read as.
 func (e *Environment) LookPath(ctx context.Context, name string) (string, error) {
-	if err := e.life.Err(); err != nil {
+	var path string
+
+	err := e.life.Run(ctx, func(ctx context.Context) error {
+		out, code, err := e.runRaw(ctx, lookPathLine(name))
+		if err != nil {
+			return fmt.Errorf("ssh: lookpath %q: %w", name, err)
+		}
+
+		if code != 0 {
+			return fmt.Errorf("ssh: lookpath %q: %w", name, invoke.ErrNotFound)
+		}
+
+		path = strings.TrimSpace(out)
+
+		return nil
+	})
+	if errors.Is(err, invoke.ErrClosed) {
 		return "", fmt.Errorf("ssh: lookpath: %w", err)
 	}
 
-	out, code, err := e.runRaw(ctx, lookPathLine(name))
-	if err != nil {
-		return "", fmt.Errorf("ssh: lookpath %q: %w", name, err)
-	}
-
-	if code != 0 {
-		return "", fmt.Errorf("ssh: lookpath %q: %w", name, invoke.ErrNotFound)
-	}
-
-	return strings.TrimSpace(out), nil
+	return path, err
 }
 
 // Close closes the SSH connection, stopping transfers in flight and

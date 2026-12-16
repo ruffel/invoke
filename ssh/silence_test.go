@@ -290,3 +290,40 @@ func deliveryFileWritten(t *testing.T, srv *testServer) string {
 
 	return ""
 }
+
+// TestLookPathStoppedByCloseReportsClosed checks a LookPath that Close
+// lands in the middle of fails wrapping ErrClosed. The lookup's session
+// is open and unanswered when Close drops the connection under it; that
+// read as a TransportError once, which a retry acts on, though nothing a
+// retry does can get past a closed Environment.
+func TestLookPathStoppedByCloseReportsClosed(t *testing.T) {
+	t.Parallel()
+
+	srv := startTestServer(t)
+	env := dialWithoutProbing(t, srv)
+
+	// The probe New ran is gone, so the session counted below is the
+	// lookup's.
+	require.Eventually(t, func() bool { return srv.openSessions() == 0 }, silenceBound, 10*time.Millisecond,
+		"the probe's session never closed")
+	srv.silentSessions.Store(true)
+
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := env.LookPath(t.Context(), "true")
+		done <- err
+	}()
+
+	require.Eventually(t, func() bool { return srv.openSessions() > 0 }, silenceBound, 10*time.Millisecond,
+		"LookPath never opened its session")
+
+	require.NoError(t, returnsWithin(t, env.Close))
+
+	err := returnsWithin(t, func() error { return <-done })
+	require.ErrorIs(t, err, invoke.ErrClosed)
+
+	var transportErr *invoke.TransportError
+
+	assert.NotErrorAs(t, err, &transportErr, "a lookup Close stopped is not a transport failure")
+}
