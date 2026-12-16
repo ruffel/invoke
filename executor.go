@@ -115,9 +115,8 @@ func (e *Executor) Run(ctx context.Context, cmd Command, stdio IO, opts ...Optio
 
 		return res, err
 	})
-	nameExecutable(err, path)
 
-	return res, err
+	return res, nameExecutable(err, path)
 }
 
 // Output runs cmd and returns its captured standard output — the exact
@@ -186,9 +185,8 @@ func (e *Executor) Lines(ctx context.Context, cmd Command, onLine func(string), 
 	res, err := e.runWithRetry(ctx, cfg, func(int) (Result, error) {
 		return e.streamOnce(ctx, cmd, onLine)
 	})
-	nameExecutable(err, path)
 
-	return res, err
+	return res, nameExecutable(err, path)
 }
 
 // Upload copies a local path to the target, retrying on transport
@@ -319,14 +317,30 @@ func attachStderrTail(err error, tw *tailWriter) {
 }
 
 // nameExecutable records the caller's executable on an [ExitError] that
-// does not already name one. Any other error leaves err untouched. Only
-// the path is recorded: the arguments and environment stay out of an
-// error message, which may be logged far from where the command ran.
-func nameExecutable(err error, path string) {
+// does not already name one, and returns the error to report. Any other
+// error is returned untouched. Only the path is recorded: the arguments
+// and environment stay out of an error message, which may be logged far
+// from where the command ran.
+//
+// A provider may hand back the ExitError wrapped, and a wrapper that
+// formatted its message up front ("wait: %w") does not see the new
+// Path. When the message still does not carry the named form, the error
+// is wrapped once more with the path in front, keeping the chain for
+// errors.As. A wrapper that defers to the ExitError's own message
+// already names it, and is left alone rather than named twice.
+func nameExecutable(err error, path string) error {
 	var exitErr *ExitError
-	if errors.As(err, &exitErr) && exitErr.Path == "" {
-		exitErr.Path = path
+	if !errors.As(err, &exitErr) || exitErr.Path != "" {
+		return err
 	}
+
+	exitErr.Path = path
+
+	if strings.Contains(err.Error(), exitErr.Error()) {
+		return err
+	}
+
+	return fmt.Errorf("%s: %w", path, err)
 }
 
 // tailWriter retains the last max bytes written through it, so a failing

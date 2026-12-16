@@ -744,6 +744,7 @@ func TestExitErrorNamesOnlyTheExecutable(t *testing.T) {
 		name string
 		call call
 		err  *invoke.ExitError
+		wrap func(error) error // how the provider hands the error back
 		want string
 	}{
 		{
@@ -785,6 +786,20 @@ func TestExitErrorNamesOnlyTheExecutable(t *testing.T) {
 			want: "git: process exited with code 1",
 		},
 		{
+			name: "a wrapped exit error is named once",
+			call: run(),
+			err:  &invoke.ExitError{Code: 1},
+			wrap: func(err error) error { return fmt.Errorf("wait: %w", err) },
+			want: "git: wait: process exited with code 1",
+		},
+		{
+			name: "a wrapper that defers to the exit error is not named twice",
+			call: run(),
+			err:  &invoke.ExitError{Code: 1},
+			wrap: func(err error) error { return deferringError{err} },
+			want: "git: process exited with code 1",
+		},
+		{
 			name: "a provider's own name stands",
 			call: run(),
 			err:  &invoke.ExitError{Code: 1, Path: "/usr/bin/git"},
@@ -796,7 +811,12 @@ func TestExitErrorNamesOnlyTheExecutable(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			env := &scriptEnv{outcome: []scriptOutcome{{err: tt.err, onStderr: "denied for " + secret}}}
+			var provided error = tt.err
+			if tt.wrap != nil {
+				provided = tt.wrap(tt.err)
+			}
+
+			env := &scriptEnv{outcome: []scriptOutcome{{err: provided, onStderr: "denied for " + secret}}}
 
 			err := tt.call(invoke.NewExecutor(env))
 
@@ -808,6 +828,13 @@ func TestExitErrorNamesOnlyTheExecutable(t *testing.T) {
 		})
 	}
 }
+
+// deferringError wraps an error and reports its message as its own,
+// read at the time Error is called.
+type deferringError struct{ err error }
+
+func (w deferringError) Error() string { return w.err.Error() }
+func (w deferringError) Unwrap() error { return w.err }
 
 func TestLinesDeliversEachLine(t *testing.T) {
 	t.Parallel()
