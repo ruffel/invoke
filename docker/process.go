@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -211,11 +212,11 @@ func (e *Environment) createExec(ctx context.Context, cmd invoke.Command, argv [
 // A shell records its own id and then replaces itself with the command,
 // so the recorded id is the command's own.
 func (e *Environment) wrapCommand(cmd invoke.Command) ([]string, string) {
-	if !e.hasShell {
+	if !e.canSignal() {
 		return append([]string{cmd.Path}, cmd.Args...), ""
 	}
 
-	pidFile := "/tmp/.invoke-pid-" + rand.Text()
+	pidFile := path.Join(e.scratch, ".invoke-pid-"+rand.Text())
 
 	// The shell by its own path, not by name: the exec runs with the
 	// caller's environment, whose PATH need not list it.
@@ -241,8 +242,8 @@ func (p *process) Signal(sig invoke.Signal) error {
 		return errors.New("docker: signal: process has exited")
 	}
 
-	if !p.env.hasShell || p.pidFile == "" {
-		return fmt.Errorf("docker: signal %s: container has no shell: %w", sig, invoke.ErrNotSupported)
+	if p.pidFile == "" {
+		return fmt.Errorf("docker: signal %s: %s: %w", sig, p.env.noSignalReason(), invoke.ErrNotSupported)
 	}
 
 	if !supportedSignal(sig) {
@@ -275,8 +276,10 @@ func (p *process) Close() error {
 
 // stop ends the command, or lets go of it when it cannot be ended.
 //
-// Without a shell there is no signalling it: the wrapper that records its
-// id needs one, and so does any kill. Waiting for it to finish on its own
+// Without a recorded process id there is no signalling it: the wrapper
+// needs a shell and a writable directory to record one, and the kill needs
+// the id. A wrapper can also fail to write it after all, say on a full
+// disk, and then the kill finds nothing. Waiting for it to finish on its own
 // would hold Close, and cancellation, for the whole life of the command.
 // So the command is abandoned instead: its input is ended, which is all
 // it takes for one reading to EOF, and the stream is let go, which is
@@ -289,9 +292,7 @@ func (p *process) Close() error {
 // under a terminal it hangs the terminal up, which can end the command,
 // and an answer read afterwards would report that ending as its own.
 func (p *process) stop() {
-	if p.pidFile != "" {
-		_ = p.kill(invoke.SIGKILL)
-
+	if p.pidFile != "" && p.kill(invoke.SIGKILL) == nil {
 		return
 	}
 
@@ -501,7 +502,7 @@ func (p *process) outcome(duration time.Duration) (invoke.Result, error) {
 // of it afterwards was Close's or the cancellation's doing, not the
 // command's: it is reported as such, never as an exit of its own.
 func (p *process) abandonedOutcome(duration time.Duration) (invoke.Result, error) {
-	const why = "the container has no shell to stop it, so it was abandoned and may still be running"
+	const why = "nothing in the container could stop it, so it was abandoned and may still be running"
 
 	if p.closedByUser.Load() {
 		return invoke.Result{ExitCode: -1, Duration: duration},
@@ -612,7 +613,8 @@ func (p *process) cleanupPIDFile() {
 	defer cancel()
 
 	// Best effort: the container may already be gone, and a stale file
-	// under /tmp is harmless next to failing a completed command.
+	// in a scratch directory is harmless next to failing a completed
+	// command.
 	if _, _, err := p.env.runRaw(ctx, []string{"rm", "-f", p.pidFile}); err != nil {
 		return
 	}

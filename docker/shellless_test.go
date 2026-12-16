@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/moby/moby/api/types/container"
 	"github.com/ruffel/invoke"
 	"github.com/ruffel/invoke/docker"
 	"github.com/stretchr/testify/assert"
@@ -217,4 +218,73 @@ func removeShell(t *testing.T, id string) {
 
 	_, err = runInContainer(t, env, "rm", "/bin/sh")
 	require.NoError(t, err, "removing the shell")
+}
+
+// TestContainerWithNowhereToWrite checks a container whose user can write
+// nowhere: the root filesystem is read-only and no shared memory is
+// mounted. Its shell cannot record a command's process id, so signals are
+// not declared, and Close lets a running command go rather than wait for
+// it to end.
+func TestContainerWithNowhereToWrite(t *testing.T) {
+	t.Parallel()
+
+	id := startContainerWith(t, &container.HostConfig{ReadonlyRootfs: true, IpcMode: "none"})
+
+	env, err := docker.New(t.Context(), id)
+	require.NoError(t, err, "a read-only container must still be reachable")
+
+	assert.False(t, env.Capabilities().Signals,
+		"signals must not be declared where the process id cannot be recorded")
+
+	proc, err := env.Start(t.Context(), invoke.New("sleep", "300"), invoke.IO{})
+	require.NoError(t, err, "a command needs nowhere to write to run")
+
+	require.ErrorIs(t, proc.Signal(invoke.SIGTERM), invoke.ErrNotSupported,
+		"a signal that cannot be delivered must be refused, not reported as sent")
+
+	closed := make(chan struct{})
+
+	go func() {
+		_ = env.Close()
+
+		close(closed)
+	}()
+
+	select {
+	case <-closed:
+	case <-time.After(30 * time.Second):
+		t.Fatal("Close waited for a command it had no way to stop")
+	}
+
+	_, err = proc.Wait()
+	require.ErrorIs(t, err, invoke.ErrClosed)
+	assert.Contains(t, err.Error(), "abandoned", "the outcome must not claim the command was ended")
+}
+
+// TestReadOnlyRootStillSignals checks a read-only root filesystem alone
+// does not cost a container its signals: the process id is recorded in
+// shared memory instead of /tmp.
+func TestReadOnlyRootStillSignals(t *testing.T) {
+	t.Parallel()
+
+	id := startContainerWith(t, &container.HostConfig{ReadonlyRootfs: true})
+
+	env, err := docker.New(t.Context(), id)
+	require.NoError(t, err, "a read-only container must still be reachable")
+
+	t.Cleanup(func() { _ = env.Close() })
+
+	require.True(t, env.Capabilities().Signals, "/dev/shm is writable, so signals must be declared")
+
+	proc, err := env.Start(t.Context(), invoke.New("sleep", "300"), invoke.IO{})
+	require.NoError(t, err)
+
+	require.NoError(t, proc.Signal(invoke.SIGTERM), "the signal must be delivered")
+
+	_, err = proc.Wait()
+
+	var exitErr *invoke.ExitError
+
+	require.ErrorAs(t, err, &exitErr, "the command must have been ended by the signal")
+	assert.Equal(t, invoke.SIGTERM, exitErr.Signal)
 }
