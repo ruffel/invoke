@@ -61,6 +61,8 @@ func transferContracts() []TestCase {
 		transferTreeMergesIntoExisting(),
 		transferEmptyFilesAndDirs(),
 		transferSymlinksPreserve(),
+		linkedSourceIsFollowed(),
+		danglingLinkedSourceDoesNotExist(),
 		transferSymlinkUnsupportedErrors(),
 		transferSymlinkFollowCopiesContent(),
 		transferFollowRejectsEscapes(),
@@ -620,6 +622,130 @@ func transferTreeCreatesParents() TestCase {
 			assert.Equal(t, "deep", readHostFile(t, filepath.Join(local, "nested", "deep.txt")),
 				"nested content must survive the round trip")
 		},
+	}
+}
+
+// linkPolicies is every symlink policy, for a contract that must hold
+// whichever is in force.
+//
+//nolint:gochecknoglobals // A fixed table of the exported policies.
+var linkPolicies = map[string]invoke.SymlinkPolicy{
+	"preserve": invoke.SymlinkPreserve,
+	"follow":   invoke.SymlinkFollow,
+	"skip":     invoke.SymlinkSkip,
+}
+
+func linkedSourceIsFollowed() TestCase {
+	return TestCase{
+		Category: CategoryTransfer,
+		Name:     "linked-source-is-followed",
+		Description: "A transfer's source that is itself a symbolic link sends what it leads to, a file or a tree, " +
+			"in both directions and whatever the symlink policy",
+		Gate: func(caps invoke.Capabilities) (bool, string) {
+			return caps.SymlinkPreserve, seedingNeedsSymlinks
+		},
+		Run: func(t T, env invoke.Environment) {
+			srcDir := t.TempDir()
+			require.NoError(t, os.Mkdir(filepath.Join(srcDir, "release-7"), 0o755), "mkdir")
+			writeHostFixture(t, filepath.Join(srcDir, "release-7"), "app.txt", "release 7")
+			writeHostFixture(t, srcDir, "app-7.txt", "file 7")
+			require.NoError(t, os.Symlink("release-7", filepath.Join(srcDir, "current")), "symlink")
+			require.NoError(t, os.Symlink("app-7.txt", filepath.Join(srcDir, "app.txt")), "symlink")
+
+			remote := "/tmp/invoke-xfer-" + rand.Text()
+			defer cleanupTargetPath(t, env, remote)
+
+			// The links travel as links, so the target has them to be named.
+			require.NoError(t, env.Upload(t.Context(), srcDir, remote+"/seed"), "seeding Upload")
+
+			for name, policy := range linkPolicies {
+				opt := invoke.WithSymlinks(policy)
+
+				require.NoErrorf(t, env.Upload(t.Context(), filepath.Join(srcDir, "current"), remote+"/up-tree-"+name, opt),
+					"uploading a linked tree under %s", name)
+				require.NoErrorf(t, env.Upload(t.Context(), filepath.Join(srcDir, "app.txt"), remote+"/up-file-"+name, opt),
+					"uploading a linked file under %s", name)
+
+				local := t.TempDir()
+
+				require.NoErrorf(t, env.Download(t.Context(), remote+"/up-tree-"+name, filepath.Join(local, "up-tree")),
+					"reading back the uploaded tree under %s", name)
+				require.NoErrorf(t, env.Download(t.Context(), remote+"/up-file-"+name, filepath.Join(local, "up-file")),
+					"reading back the uploaded file under %s", name)
+				require.NoErrorf(t, env.Download(t.Context(), remote+"/seed/current", filepath.Join(local, "down-tree"), opt),
+					"downloading a linked tree under %s", name)
+				require.NoErrorf(t, env.Download(t.Context(), remote+"/seed/app.txt", filepath.Join(local, "down-file"), opt),
+					"downloading a linked file under %s", name)
+
+				for _, arrived := range []struct{ path, want string }{
+					{"up-tree/app.txt", "release 7"},
+					{"up-file", "file 7"},
+					{"down-tree/app.txt", "release 7"},
+					{"down-file", "file 7"},
+				} {
+					assertArrivedWhole(t, local, arrived.path, arrived.want, name)
+				}
+			}
+		},
+	}
+}
+
+func danglingLinkedSourceDoesNotExist() TestCase {
+	return TestCase{
+		Category: CategoryTransfer,
+		Name:     "dangling-linked-source-does-not-exist",
+		Description: "A transfer's source that is a link to nothing fails matching fs.ErrNotExist, in both directions " +
+			"and whatever the symlink policy, and leaves an existing destination as it was",
+		Gate: func(caps invoke.Capabilities) (bool, string) {
+			return caps.SymlinkPreserve, seedingNeedsSymlinks
+		},
+		Run: func(t T, env invoke.Environment) {
+			srcDir := t.TempDir()
+			require.NoError(t, os.Symlink("nowhere", filepath.Join(srcDir, "gone")), "symlink")
+
+			remote := "/tmp/invoke-xfer-" + rand.Text()
+			defer cleanupTargetPath(t, env, remote)
+
+			// The link travels as a link, so the target has one to be named.
+			require.NoError(t, env.Upload(t.Context(), srcDir, remote+"/seed"), "seeding Upload")
+
+			existing := writeHostFixture(t, t.TempDir(), "existing.txt", "untouched")
+
+			for name, policy := range linkPolicies {
+				opt := invoke.WithSymlinks(policy)
+				up := remote + "/up-" + name
+
+				require.NoErrorf(t, env.Upload(t.Context(), existing, up), "seeding the destination under %s", name)
+
+				err := env.Upload(t.Context(), filepath.Join(srcDir, "gone"), up, opt)
+				assert.ErrorIsf(t, err, fs.ErrNotExist, "uploading a link to nothing under %s", name)
+
+				local := filepath.Join(t.TempDir(), "readback")
+				if assert.NoErrorf(t, env.Download(t.Context(), up, local), "reading back the destination under %s", name) {
+					assert.Equalf(t, "untouched", readHostFile(t, local), "the Upload destination changed under %s", name)
+				}
+
+				err = env.Download(t.Context(), remote+"/seed/gone", existing, opt)
+				assert.ErrorIsf(t, err, fs.ErrNotExist, "downloading a link to nothing under %s", name)
+				assert.Equalf(t, "untouched", readHostFile(t, existing), "the Download destination changed under %s", name)
+			}
+		},
+	}
+}
+
+// assertArrivedWhole checks rel arrived under local as content rather than
+// as a link, at the top of what was transferred and at rel itself.
+func assertArrivedWhole(t T, local, rel, want, policy string) {
+	t.Helper()
+
+	top := filepath.Join(local, strings.Split(rel, "/")[0])
+
+	if info, err := os.Lstat(top); assert.NoErrorf(t, err, "%s under %s did not arrive", rel, policy) {
+		assert.Zerof(t, info.Mode()&os.ModeSymlink, "%s under %s arrived as a link, not what the link leads to", rel, policy)
+	}
+
+	if content, err := os.ReadFile(filepath.Join(local, rel)); assert.NoErrorf(t, err, "%s under %s did not arrive", rel, policy) {
+		assert.Equalf(t, want, string(content), "%s under %s", rel, policy)
 	}
 }
 

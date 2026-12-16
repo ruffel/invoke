@@ -132,19 +132,15 @@ func (e *Environment) download(ctx context.Context, remotePath, localPath string
 		return fmt.Errorf("docker: download: %w", err)
 	}
 
-	// A path that is itself a link is followed as the other providers
-	// follow one, before anything is copied: the daemon resolves it, and
-	// what is copied is what it leads to, as docker cp -L does. Links
-	// inside a tree are settled once it has arrived.
-	if cfg.Symlinks == invoke.SymlinkFollow {
-		stat, err := e.client.ContainerStatPath(ctx, e.id, client.ContainerStatPathOptions{Path: src})
-		if err != nil {
-			return fmt.Errorf("docker: download: %w", classifyTransfer(err))
-		}
-
-		if stat.Stat.Mode&os.ModeSymlink != 0 && stat.Stat.LinkTarget != "" {
-			src = path.Clean(stat.Stat.LinkTarget)
-		}
+	// A path that is itself a link is followed whatever the symlink
+	// policy, as the other providers follow one, before anything is
+	// copied: the daemon resolves it, and what is copied is what it leads
+	// to, as docker cp -L does. Links inside a tree are settled once it
+	// has arrived. A failure to ask is left for the copy to report, which
+	// names a missing path as the other providers do.
+	if stat, err := e.client.ContainerStatPath(ctx, e.id, client.ContainerStatPathOptions{Path: src}); err == nil &&
+		stat.Stat.Mode&os.ModeSymlink != 0 && stat.Stat.LinkTarget != "" {
+		src = path.Clean(stat.Stat.LinkTarget)
 	}
 
 	dst, err := filepath.Abs(localPath)

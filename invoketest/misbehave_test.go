@@ -86,6 +86,7 @@ type defects struct {
 	followLies               bool // treat SymlinkFollow as SymlinkSkip
 	stripSymlinkPreserve     bool // report no symlink preservation, then carry links anyway instead of refusing
 	destroySamePath          bool // truncate the source when a transfer's two paths are identical
+	preserveLinkedSource     bool // send a source that is a link as the link, not what it leads to
 	alwaysSkipSpecial        bool // force WithSkipSpecial regardless of options
 	pruneTreeUpload          bool // silently omit one file from a tree upload
 	replayStaleProgress      bool // re-deliver a finished file's progress after another file's began
@@ -254,6 +255,10 @@ func (m *misbehaveEnv) Upload(ctx context.Context, localPath, remotePath string,
 	// The reference target is this host, so the remote path is a host path.
 	if m.d.replaceTrees {
 		_ = os.RemoveAll(remotePath)
+	}
+
+	if sent, err := m.sendLinkedSourceAsLink(localPath, remotePath); sent {
+		return err
 	}
 
 	if m.d.destroySamePath && localPath == remotePath {
@@ -591,6 +596,24 @@ func (m *misbehaveEnv) substituteSource(localPath string) (string, func(), error
 	}
 
 	return localPath, func() {}, nil
+}
+
+// sendLinkedSourceAsLink is the preserveLinkedSource defect, every
+// provider's old behaviour: a source that is a link, sent as the link
+// rather than what it leads to. It reports whether it sent anything.
+func (m *misbehaveEnv) sendLinkedSourceAsLink(localPath, remotePath string) (bool, error) {
+	if !m.d.preserveLinkedSource {
+		return false, nil
+	}
+
+	target, err := os.Readlink(localPath)
+	if err != nil {
+		return false, nil //nolint:nilerr // Not a link: the transfer proceeds as normal.
+	}
+
+	_ = os.MkdirAll(filepath.Dir(remotePath), 0o755)
+
+	return true, os.Symlink(target, remotePath)
 }
 
 // stripNotExist is the plainMissingSource defect, docker's old behaviour:
@@ -1018,6 +1041,8 @@ func defectCatalog() []defectCase {
 		{name: "dropped symlinks", contract: "transfer/symlinks-preserve", defects: defects{dropSymlinks: true}},
 		{name: "unpreserved symlink carried silently", contract: "transfer/symlink-unsupported-errors", defects: defects{stripSymlinkPreserve: true}},
 		{name: "same-path truncates source", contract: "transfer/same-path-preserves-source", defects: defects{destroySamePath: true}},
+		{name: "linked source sent as a link", contract: "transfer/linked-source-is-followed", defects: defects{preserveLinkedSource: true}},
+		{name: "dangling source sent as a link", contract: "transfer/dangling-linked-source-does-not-exist", defects: defects{preserveLinkedSource: true}},
 		{name: "follow lies on escape", contract: "transfer/follow-rejects-escapes", defects: defects{followLies: true}},
 		{name: "follow lies on content", contract: "transfer/symlink-follow-copies-content", defects: defects{followLies: true}},
 		{name: "forced special skip", contract: "transfer/special-files-error-by-default", defects: defects{alwaysSkipSpecial: true}},

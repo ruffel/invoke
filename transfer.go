@@ -12,7 +12,8 @@ import (
 const UnknownTotal int64 = -1
 
 // SymlinkPolicy selects how file transfers treat symbolic links inside a
-// transferred tree.
+// transferred tree. A transfer's source that is itself a link is followed
+// whatever the policy, since the caller named it.
 type SymlinkPolicy int
 
 const (
