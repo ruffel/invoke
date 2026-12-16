@@ -2,6 +2,10 @@ package ssh_test
 
 import (
 	"context"
+	"errors"
+	"io/fs"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,6 +38,42 @@ func returnsWithin(t *testing.T, call func() error) error {
 
 		return nil
 	}
+}
+
+// dialWithoutProbing connects to srv with the keepalive disabled, so
+// nothing but a call's own context can end its wait on a silent server.
+func dialWithoutProbing(t *testing.T, srv *testServer) *ssh.Environment {
+	t.Helper()
+
+	env, err := ssh.New(t.Context(), srv.host(),
+		ssh.WithPort(srv.port()),
+		ssh.WithUser("tester"),
+		ssh.WithPassword(testPassword),
+		ssh.WithHostKeyCallback(xssh.FixedHostKey(srv.hostKey)),
+		ssh.WithKeepAlive(-1))
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = env.Close() })
+
+	return env
+}
+
+// startGivenUp starts cmd on env with a deadline the server will outlast,
+// and checks Start returns the deadline's error in good time.
+func startGivenUp(t *testing.T, env *ssh.Environment, cmd invoke.Command) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+
+	requireEndedByTheContext(t, returnsWithin(t, func() error {
+		proc, err := env.Start(ctx, cmd, invoke.IO{})
+		if err == nil {
+			_ = proc.Close()
+		}
+
+		return err
+	}))
 }
 
 // requireEndedByTheContext checks err is the context's own, and not a
@@ -132,15 +172,7 @@ func TestCallsReturnWhenTheServerFallsSilent(t *testing.T) {
 
 			srv := startTestServer(t)
 
-			env, err := ssh.New(t.Context(), srv.host(),
-				ssh.WithPort(srv.port()),
-				ssh.WithUser("tester"),
-				ssh.WithPassword(testPassword),
-				ssh.WithHostKeyCallback(xssh.FixedHostKey(srv.hostKey)),
-				ssh.WithKeepAlive(-1))
-			require.NoError(t, err)
-
-			t.Cleanup(func() { _ = env.Close() })
+			env := dialWithoutProbing(t, srv)
 
 			srv.silenceNow()
 
@@ -160,15 +192,7 @@ func TestStartReturnsWhenASessionAnswersNothing(t *testing.T) {
 
 	srv := startTestServer(t)
 
-	env, err := ssh.New(t.Context(), srv.host(),
-		ssh.WithPort(srv.port()),
-		ssh.WithUser("tester"),
-		ssh.WithPassword(testPassword),
-		ssh.WithHostKeyCallback(xssh.FixedHostKey(srv.hostKey)),
-		ssh.WithKeepAlive(-1))
-	require.NoError(t, err)
-
-	t.Cleanup(func() { _ = env.Close() })
+	env := dialWithoutProbing(t, srv)
 
 	srv.silentSessions.Store(true)
 
@@ -183,4 +207,74 @@ func TestStartReturnsWhenASessionAnswersNothing(t *testing.T) {
 
 		return err
 	}))
+}
+
+// TestACommandStartedAfterTheCallerGaveUpIsUndone checks what Start leaves
+// behind when the server answers its request to run the command only after
+// the caller stopped waiting. The check before the command and the setup
+// all go through; only the reply to the command itself is held.
+//
+// The server may then run the command, which nobody is waiting for, so it
+// has to be killed. And a delivery file written for it is removed by the
+// command's own prologue only if the command runs, so it has to be removed
+// for the case where it does not.
+func TestACommandStartedAfterTheCallerGaveUpIsUndone(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the command is ended", func(t *testing.T) {
+		t.Parallel()
+
+		srv := startTestServer(t, withHeldCommands())
+		env := dialWithoutProbing(t, srv)
+
+		startGivenUp(t, env, invoke.New("sleep", "600"))
+
+		close(srv.release)
+
+		select {
+		case <-srv.heldEnded:
+		case <-time.After(silenceBound):
+			t.Fatal("a command the server started after its caller gave up was left running")
+		}
+	})
+
+	t.Run("its delivery file is removed", func(t *testing.T) {
+		t.Parallel()
+
+		srv := startTestServer(t, withHeldCommandsNeverRun(), withRefusedEnv())
+		env := dialWithoutProbing(t, srv)
+
+		startGivenUp(t, env, invoke.Command{Path: "sleep", Args: []string{"600"}, Env: []string{"INVOKE_SECRET=s3cret"}})
+
+		path := deliveryFileWritten(t, srv)
+
+		_, err := os.Stat(path)
+		require.NoError(t, err, "the delivery file must exist while the command is held")
+
+		close(srv.release)
+
+		require.Eventually(t, func() bool {
+			_, err := os.Stat(path)
+
+			return errors.Is(err, fs.ErrNotExist)
+		}, silenceBound, 20*time.Millisecond, "the delivery file of a command started after its caller gave up was left behind")
+	})
+}
+
+// deliveryFileWritten returns the path of the delivery file the server was
+// asked to write.
+func deliveryFileWritten(t *testing.T, srv *testServer) string {
+	t.Helper()
+
+	for _, line := range srv.recordedExecs() {
+		if _, rest, ok := strings.Cut(line, "cat > '"+envFilePrefix); ok {
+			name, _, _ := strings.Cut(rest, "'")
+
+			return envFilePrefix + name
+		}
+	}
+
+	t.Fatal("no delivery file was written")
+
+	return ""
 }

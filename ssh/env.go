@@ -108,9 +108,12 @@ func (e *Environment) writeRemoteFile(ctx context.Context, path, content string)
 	}, func(struct{}) { //nolint:contextcheck // Cleanup is detached by design; see removeRemoteFile.
 		e.removeRemoteFile(path)
 	})
-
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return ctxErr
+	// A failure after ctx ended is the cancellation's doing. A write that
+	// succeeded stands, so its path reaches the caller, who removes it.
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 	}
 
 	return err

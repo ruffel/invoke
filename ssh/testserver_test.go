@@ -101,6 +101,17 @@ type testServer struct {
 	// made on them.
 	silentSessions atomic.Bool
 
+	// holdCommands holds back the reply to each request to run a caller's
+	// command, as distinct from the provider's own errands, until release
+	// is closed. Then the command runs, or with neverRunHeld it is
+	// answered and never run. heldEnded closes once a held command that
+	// ran has ended.
+	holdCommands bool
+	neverRunHeld bool
+	release      chan struct{}
+	heldEnded    chan struct{}
+	heldOnce     sync.Once
+
 	// refuseForwarding declines every direct-tcpip channel, as a server
 	// with AllowTcpForwarding no does.
 	refuseForwarding bool
@@ -311,6 +322,25 @@ func withSilenceAfterLogin() serverOption {
 	return func(s *testServer) { s.silentChannels.Store(true) }
 }
 
+// withHeldCommands builds a server that holds back its reply to a request
+// to run a caller's command until release is closed, then runs it.
+func withHeldCommands() serverOption {
+	return func(s *testServer) {
+		s.holdCommands = true
+		s.release = make(chan struct{})
+		s.heldEnded = make(chan struct{})
+	}
+}
+
+// withHeldCommandsNeverRun is withHeldCommands, except that the command is
+// answered once released and never run.
+func withHeldCommandsNeverRun() serverOption {
+	return func(s *testServer) {
+		withHeldCommands()(s)
+		s.neverRunHeld = true
+	}
+}
+
 // withSilentSessions builds a server that opens sessions and then answers
 // nothing asked of them.
 func withSilentSessions() serverOption {
@@ -507,14 +537,7 @@ func (s *testServer) handleConn(conn net.Conn) {
 			go func() {
 				defer s.sessionClosed()
 
-				if s.silentSessions.Load() {
-					for range requests { //nolint:revive // Drained unanswered: no reply ever comes.
-					}
-
-					return
-				}
-
-				s.handleSession(channel, requests)
+				s.serveSession(channel, requests)
 			}()
 		case "direct-tcpip":
 			go s.handleForward(newChannel)
@@ -614,6 +637,61 @@ func (s *sessionState) setCmd(cmd *exec.Cmd) {
 		_ = cmd.Process.Signal(s.pending)
 		s.pending = nil
 	}
+}
+
+// serveSession handles a session the way the server's options say to.
+func (s *testServer) serveSession(channel ssh.Channel, requests <-chan *ssh.Request) {
+	if s.silentSessions.Load() {
+		for range requests { //nolint:revive // Drained unanswered: no reply ever comes.
+		}
+
+		return
+	}
+
+	if s.holdCommands {
+		requests = s.holdingCommands(requests)
+	}
+
+	s.handleSession(channel, requests)
+}
+
+// holdingCommands passes requests through, except that a request to run a
+// caller's command is held until release is closed. The provider's own
+// errands — probes, checks, writing and removing files — never exec a
+// quoted command, and a caller's command always does.
+func (s *testServer) holdingCommands(requests <-chan *ssh.Request) <-chan *ssh.Request {
+	out := make(chan *ssh.Request)
+
+	var held sync.WaitGroup
+
+	go func() {
+		defer func() {
+			held.Wait()
+			close(out)
+		}()
+
+		for req := range requests {
+			if req.Type != "exec" || !strings.Contains(execCommand(req.Payload), "exec '") {
+				out <- req
+
+				continue
+			}
+
+			held.Go(func() {
+				<-s.release
+
+				if s.neverRunHeld {
+					reply(req, true)
+
+					return
+				}
+
+				out <- req
+			})
+		}
+	}()
+
+	return out
 }
 
 func (s *testServer) handleSession(channel ssh.Channel, requests <-chan *ssh.Request) {
@@ -792,6 +870,10 @@ func (s *sessionState) forwardSignal(name string) {
 // runExec runs the requested command through the host shell, wiring the
 // channel to its streams, then reports the exit status or signal.
 func (s *testServer) runExec(channel ssh.Channel, state *sessionState, command string) {
+	if s.holdCommands && strings.Contains(command, "exec '") {
+		defer s.heldOnce.Do(func() { close(s.heldEnded) })
+	}
+
 	cmd := exec.Command("/bin/sh", "-c", command) //nolint:noctx // Test server runs the requested command; lifetime is the session.
 
 	cmd.Env = append(os.Environ(), state.env...)
