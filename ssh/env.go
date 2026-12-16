@@ -82,37 +82,38 @@ func (e *Environment) deliverEnv(ctx context.Context, session *ssh.Session, env 
 
 // writeRemoteFile creates a file readable only by the login user, with
 // its content carried on the command's input rather than its arguments.
+//
+// It returns as soon as ctx ends. A write the server completes after that
+// is removed once it does, so a caller who stopped waiting leaves no file
+// behind; see await.
 func (e *Environment) writeRemoteFile(ctx context.Context, path, content string) error {
-	session, err := e.client.NewSession()
-	if err != nil {
-		return &invoke.TransportError{Op: "session", Err: err}
-	}
-
-	defer func() { _ = session.Close() }()
-
-	session.Stdin = strings.NewReader(content)
-
-	done := make(chan error, 1)
-
-	go func() {
-		done <- session.Run("umask 077; cat > " + quoteArg(path))
-	}()
-
-	select {
-	case <-ctx.Done():
-		_ = session.Close()
-
-		<-done
-
-		return ctx.Err()
-
-	case runErr := <-done:
-		if runErr != nil {
-			return &invoke.TransportError{Op: "write", Err: runErr}
+	_, err := await(ctx, func() (struct{}, error) {
+		session, err := e.client.NewSession()
+		if err != nil {
+			return struct{}{}, &invoke.TransportError{Op: "session", Err: err}
 		}
 
-		return nil
+		defer func() { _ = session.Close() }()
+
+		stop := context.AfterFunc(ctx, func() { _ = session.Close() })
+		defer stop()
+
+		session.Stdin = strings.NewReader(content)
+
+		if err := session.Run("umask 077; cat > " + quoteArg(path)); err != nil {
+			return struct{}{}, &invoke.TransportError{Op: "write", Err: err}
+		}
+
+		return struct{}{}, nil
+	}, func(struct{}) { //nolint:contextcheck // Cleanup is detached by design; see removeRemoteFile.
+		e.removeRemoteFile(path)
+	})
+
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr
 	}
+
+	return err
 }
 
 // removeRemoteFile deletes a file this package created, best effort and

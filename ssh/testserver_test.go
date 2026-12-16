@@ -92,6 +92,15 @@ type testServer struct {
 	// while keeping every connection open — a link that silently died.
 	blackholed atomic.Bool
 
+	// silentChannels, once set, leaves every channel the client asks to
+	// open unanswered, as a server that has stopped responding after
+	// login does.
+	silentChannels atomic.Bool
+
+	// silentSessions, once set, opens sessions but answers no request
+	// made on them.
+	silentSessions atomic.Bool
+
 	// refuseForwarding declines every direct-tcpip channel, as a server
 	// with AllowTcpForwarding no does.
 	refuseForwarding bool
@@ -290,6 +299,24 @@ func (s *testServer) blackholeNow() {
 	s.blackholed.Store(true)
 }
 
+// silenceNow stops the server answering requests to open a channel, while
+// keeping every connection open.
+func (s *testServer) silenceNow() {
+	s.silentChannels.Store(true)
+}
+
+// withSilenceAfterLogin builds a server that completes the handshake and
+// authentication and then answers no request to open a channel.
+func withSilenceAfterLogin() serverOption {
+	return func(s *testServer) { s.silentChannels.Store(true) }
+}
+
+// withSilentSessions builds a server that opens sessions and then answers
+// nothing asked of them.
+func withSilentSessions() serverOption {
+	return func(s *testServer) { s.silentSessions.Store(true) }
+}
+
 // keepAliveCount reports how many keepalive probes the server answered.
 func (s *testServer) keepAliveCount() int {
 	s.mu.Lock()
@@ -464,6 +491,10 @@ func (s *testServer) handleConn(conn net.Conn) {
 	go s.handleGlobalRequests(reqs)
 
 	for newChannel := range chans {
+		if s.silentChannels.Load() {
+			continue // Never accepted, never refused.
+		}
+
 		switch newChannel.ChannelType() {
 		case "session":
 			channel, requests, err := newChannel.Accept()
@@ -475,6 +506,13 @@ func (s *testServer) handleConn(conn net.Conn) {
 
 			go func() {
 				defer s.sessionClosed()
+
+				if s.silentSessions.Load() {
+					for range requests { //nolint:revive // Drained unanswered: no reply ever comes.
+					}
+
+					return
+				}
 
 				s.handleSession(channel, requests)
 			}()
