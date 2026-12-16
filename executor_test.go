@@ -717,6 +717,125 @@ func TestLinesAttachesStderrTailToExitError(t *testing.T) {
 		"Lines discards stderr from delivery, not from diagnostics")
 }
 
+func TestExitErrorNamesOnlyTheExecutable(t *testing.T) {
+	t.Parallel()
+
+	const secret = "s3cret"
+
+	// Everything but the executable carries the secret, standard error
+	// included: none of it may reach the message.
+	cmd := invoke.Command{
+		Path: "git",
+		Args: []string{"push", "--token=" + secret},
+		Env:  []string{"TOKEN=" + secret},
+	}
+
+	type call func(*invoke.Executor) error
+
+	run := func(opts ...invoke.Option) call {
+		return func(exec *invoke.Executor) error {
+			_, err := exec.Run(context.Background(), cmd, invoke.IO{}, opts...)
+
+			return err
+		}
+	}
+
+	tests := []struct {
+		name string
+		call call
+		err  *invoke.ExitError
+		wrap func(error) error // how the provider hands the error back
+		want string
+	}{
+		{
+			name: "run",
+			call: run(),
+			err:  &invoke.ExitError{Code: 1},
+			want: "git: process exited with code 1",
+		},
+		{
+			name: "signal",
+			call: run(),
+			err:  &invoke.ExitError{Code: -1, Signal: invoke.SIGKILL},
+			want: "git: process terminated by signal KILL",
+		},
+		{
+			name: "sudo names the wrapped command",
+			call: run(invoke.WithSudo()),
+			err:  &invoke.ExitError{Code: 1},
+			want: "git: process exited with code 1",
+		},
+		{
+			name: "output",
+			call: func(exec *invoke.Executor) error {
+				_, err := exec.Output(context.Background(), cmd)
+
+				return err
+			},
+			err:  &invoke.ExitError{Code: 1},
+			want: "git: process exited with code 1",
+		},
+		{
+			name: "lines",
+			call: func(exec *invoke.Executor) error {
+				_, err := exec.Lines(context.Background(), cmd, func(string) {})
+
+				return err
+			},
+			err:  &invoke.ExitError{Code: 1},
+			want: "git: process exited with code 1",
+		},
+		{
+			name: "a wrapped exit error is named once",
+			call: run(),
+			err:  &invoke.ExitError{Code: 1},
+			wrap: func(err error) error { return fmt.Errorf("wait: %w", err) },
+			want: "git: wait: process exited with code 1",
+		},
+		{
+			name: "a wrapper that defers to the exit error is not named twice",
+			call: run(),
+			err:  &invoke.ExitError{Code: 1},
+			wrap: func(err error) error { return deferringError{err} },
+			want: "git: process exited with code 1",
+		},
+		{
+			name: "a provider's own name stands",
+			call: run(),
+			err:  &invoke.ExitError{Code: 1, Path: "/usr/bin/git"},
+			want: "/usr/bin/git: process exited with code 1",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var provided error = tt.err
+			if tt.wrap != nil {
+				provided = tt.wrap(tt.err)
+			}
+
+			env := &scriptEnv{outcome: []scriptOutcome{{err: provided, onStderr: "denied for " + secret}}}
+
+			err := tt.call(invoke.NewExecutor(env))
+
+			var exitErr *invoke.ExitError
+
+			require.ErrorAs(t, err, &exitErr)
+			assert.Equal(t, tt.want, err.Error())
+			assert.NotContains(t, err.Error(), secret, "the message must name the executable only")
+		})
+	}
+}
+
+// deferringError wraps an error and reports its message as its own,
+// read at the time Error is called.
+type deferringError struct{ err error }
+
+func (w deferringError) Error() string { return w.err.Error() }
+func (w deferringError) Unwrap() error { return w.err }
+
 func TestLinesDeliversEachLine(t *testing.T) {
 	t.Parallel()
 
