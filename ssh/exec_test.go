@@ -556,7 +556,9 @@ func TestUndeliveredSignalIsNotSupported(t *testing.T) {
 func TestALostStartReplyIsNotRetryable(t *testing.T) {
 	t.Parallel()
 
-	srv := startTestServer(t, withHeldCommands())
+	// Never run once released: the connection is gone by then, and a
+	// command started for nobody would outlive the test.
+	srv := startTestServer(t, withHeldCommandsNeverRun())
 	t.Cleanup(func() { close(srv.release) })
 
 	env := dialServer(t, srv)
