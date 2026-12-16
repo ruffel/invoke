@@ -766,7 +766,7 @@ func destinationEndingInSeparatorIsRefused() TestCase {
 
 			assert.Error(t, env.Upload(t.Context(), src, remote+"/uploads/"),
 				"an Upload to a destination ending in a separator succeeded")
-			assert.Error(t, env.Download(t.Context(), remote+"/uploads", filepath.Join(t.TempDir(), "probe")),
+			assert.ErrorIs(t, env.Download(t.Context(), remote+"/uploads", filepath.Join(t.TempDir(), "probe")), fs.ErrNotExist,
 				"a refused Upload created something at the destination")
 
 			local := t.TempDir()
