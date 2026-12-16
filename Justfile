@@ -128,6 +128,14 @@ tidy:
     go mod tidy
     cd docker && GOWORK=off go mod tidy
 
+# Scan both modules for known vulnerabilities in code they reach. Needs
+# the network, to read the vulnerability database, so it is not part of
+# `check`; CI runs it on every change and nightly. The pinned version
+# lives in .govulncheck-version, which CI reads too.
+vulncheck:
+    go run "golang.org/x/vuln/cmd/govulncheck@$(cat .govulncheck-version)" ./...
+    cd docker && go run "golang.org/x/vuln/cmd/govulncheck@$(cat ../.govulncheck-version)" ./...
+
 # Fail if either module's go.mod/go.sum needs tidying.
 tidy-check:
     go mod tidy -diff

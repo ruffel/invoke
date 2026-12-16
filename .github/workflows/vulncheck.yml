@@ -1,0 +1,45 @@
+# Scans both modules for known vulnerabilities in the code they reach:
+# the standard library, and every dependency each module builds with.
+#
+# ci.yml calls this, so it runs on every pull request, on every push to
+# main and before every release. It also runs nightly by itself, because
+# a vulnerability can be published against a dependency that has not
+# changed, and nothing else would notice until the next change.
+name: Vulnerabilities
+
+on:
+  workflow_call:
+  schedule:
+    # A different minute from the flake watch, so the two do not queue
+    # together.
+    - cron: "41 4 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    name: Scan both modules
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The current Go release rather than the floor go.mod names. The
+      # standard library is scanned as the toolchain running the scan, and
+      # a fix that shipped in a later Go patch is one every caller can take
+      # by upgrading Go, which nothing in this repository can do for them.
+      # What is left is what a caller on current Go is still exposed to.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+      # The version is read from the file `just vulncheck` reads, as the
+      # linter's is, so the two cannot disagree.
+      - name: Scan the core module
+        run: go run "golang.org/x/vuln/cmd/govulncheck@$(cat .govulncheck-version)" ./...
+      # With the workspace on, so the core module scanned beneath it is
+      # this tree's rather than the release the submodule names.
+      - name: Scan the docker module
+        run: cd docker && go run "golang.org/x/vuln/cmd/govulncheck@$(cat ../.govulncheck-version)" ./...

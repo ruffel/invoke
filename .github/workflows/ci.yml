@@ -161,6 +161,11 @@ jobs:
       - name: Run the ${{ matrix.lane }} lane
         run: ${{ matrix.run }}
 
+  # A workflow of its own, so it can also run nightly by itself.
+  vulncheck:
+    name: Vulnerabilities
+    uses: ./.github/workflows/vulncheck.yml
+
   # Simulates a downstream consumer resolving each module, so module-graph
   # breakage (requires that cannot resolve) surfaces on every commit instead
   # of after a release is tagged.
