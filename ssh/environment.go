@@ -96,6 +96,14 @@ func NewFromConfig(ctx context.Context, cfg *Config) (*Environment, error) {
 
 	env.os = env.detectOS(ctx)
 
+	// The probe gives up when ctx ends rather than fail New for it, so a
+	// connection whose establishing was cut short is refused here.
+	if err := ctx.Err(); err != nil {
+		_ = established.Close()
+
+		return nil, fmt.Errorf("ssh: connect: %w", err)
+	}
+
 	// Deliberately not the caller's context: the probe loop belongs to
 	// the connection, which outlives whatever was being done when it was
 	// opened. Ending it with that work would leave the connection
@@ -211,33 +219,47 @@ func (e *Environment) detectOS(ctx context.Context) invoke.TargetOS {
 // and exit code. It backs everything the provider runs for itself:
 // LookPath, OS detection, the pre-flight check, and the removal of an
 // environment file.
+//
+// It returns as soon as ctx ends, and kills the command if it was running.
+// It does not wait for the server to agree, since a server that has
+// stopped answering never will; see await.
 func (e *Environment) runRaw(ctx context.Context, cmdline string) (string, int, error) {
-	session, err := e.client.NewSession()
-	if err != nil {
-		return "", -1, &invoke.TransportError{Op: "session", Err: err}
+	type ran struct {
+		out  string
+		code int
 	}
 
-	defer func() { _ = session.Close() }()
+	result, err := await(ctx, func() (ran, error) {
+		session, err := e.client.NewSession()
+		if err != nil {
+			return ran{code: -1}, &invoke.TransportError{Op: "session", Err: err}
+		}
 
-	var out bytes.Buffer
+		defer func() { _ = session.Close() }()
 
-	session.Stdout = &out
+		stop := context.AfterFunc(ctx, func() {
+			_ = session.Signal(ssh.SIGKILL)
+			_ = session.Close()
+		})
+		defer stop()
 
-	done := make(chan error, 1)
+		var out bytes.Buffer
 
-	go func() { done <- session.Run(cmdline) }()
+		session.Stdout = &out
 
-	select {
-	case <-ctx.Done():
-		_ = session.Signal(ssh.SIGKILL)
-		_ = session.Close()
+		runErr := session.Run(cmdline)
+		output, code, err := classifyRaw(out.String(), runErr)
 
-		<-done
+		return ran{out: output, code: code}, err
+	}, nil)
 
-		return out.String(), -1, ctx.Err()
-	case runErr := <-done:
-		return classifyRaw(out.String(), runErr)
+	// Every caller gives up on its errand once ctx has ended, and a status
+	// read after the kill above is the kill's, not the command's.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", -1, ctxErr
 	}
+
+	return result.out, result.code, err
 }
 
 // classifyRaw turns a session.Run result into (stdout, exit code, error).

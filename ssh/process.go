@@ -69,24 +69,6 @@ func (e *Environment) Start(ctx context.Context, cmd invoke.Command, stdio invok
 		return nil, err
 	}
 
-	session, err := e.client.NewSession()
-	if err != nil {
-		return nil, &invoke.TransportError{Op: "start", Err: err}
-	}
-
-	if err := requestPTY(session, stdio.TTY); err != nil {
-		_ = session.Close()
-
-		return nil, err
-	}
-
-	prologue, envFile, err := e.deliverEnv(ctx, session, cmd.Env)
-	if err != nil {
-		_ = session.Close()
-
-		return nil, err
-	}
-
 	// A terminal merges the command's two output streams into one, so
 	// there is nothing left for stderr to carry.
 	stderr := stdio.Stderr
@@ -95,31 +77,21 @@ func (e *Environment) Start(ctx context.Context, cmd invoke.Command, stdio invok
 	}
 
 	p := &process{
-		env:     e,
-		session: session,
-		started: time.Now(),
-		envFile: envFile,
-		stdout:  output.NewSink(stdio.Stdout),
-		stderr:  output.NewSink(stderr),
-		ctxErr:  ctx.Err,
-		done:    make(chan struct{}),
+		env:    e,
+		stdout: output.NewSink(stdio.Stdout),
+		stderr: output.NewSink(stderr),
+		ctxErr: ctx.Err,
+		done:   make(chan struct{}),
 	}
 
-	session.Stdin = stdio.Stdin
-	session.Stdout = p.stdout
-	session.Stderr = p.stderr
-
-	if err := session.Start(commandLine(cmd, prologue)); err != nil {
-		_ = session.Close()
-
-		// The delivery file was written for a command that never
-		// started, so nothing ahead will remove it.
-		if envFile != "" {
-			//nolint:contextcheck // Cleanup is detached by design; see removeRemoteFile.
-			e.removeRemoteFile(envFile)
+	// Returns once ctx ends whatever the server is doing. A command the
+	// server goes on to start after that is killed when it does.
+	if _, err := await(ctx, func() (*process, error) { return p, e.launch(ctx, cmd, stdio, p) }, (*process).abandon); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("ssh: start: %w", ctxErr)
 		}
 
-		return nil, &invoke.TransportError{Op: "start", Err: err}
+		return nil, err
 	}
 
 	if err := e.life.Track(p); err != nil {
@@ -134,6 +106,52 @@ func (e *Environment) Start(ctx context.Context, cmd invoke.Command, stdio invok
 	go p.monitorContext(ctx)
 
 	return p, nil
+}
+
+// launch opens the command's session, sets it up and starts the command,
+// recording the session in p. A failure releases everything it opened.
+func (e *Environment) launch(ctx context.Context, cmd invoke.Command, stdio invoke.IO, p *process) error {
+	session, err := e.client.NewSession()
+	if err != nil {
+		return &invoke.TransportError{Op: "start", Err: err}
+	}
+
+	if err := requestPTY(session, stdio.TTY); err != nil {
+		_ = session.Close()
+
+		return err
+	}
+
+	prologue, envFile, err := e.deliverEnv(ctx, session, cmd.Env)
+	if err != nil {
+		_ = session.Close()
+
+		return err
+	}
+
+	session.Stdin = stdio.Stdin
+	session.Stdout = p.stdout
+	session.Stderr = p.stderr
+
+	p.started = time.Now()
+
+	if err := session.Start(commandLine(cmd, prologue)); err != nil {
+		_ = session.Close()
+
+		// The delivery file was written for a command that never
+		// started, so nothing ahead will remove it.
+		if envFile != "" {
+			//nolint:contextcheck // Cleanup is detached by design; see removeRemoteFile.
+			e.removeRemoteFile(envFile)
+		}
+
+		return &invoke.TransportError{Op: "start", Err: err}
+	}
+
+	p.session = session
+	p.envFile = envFile
+
+	return nil
 }
 
 // preCheck validates the command's working directory and executable before
@@ -289,6 +307,16 @@ func (p *process) sweepEnvFile() {
 	}
 
 	p.env.removeRemoteFile(p.envFile)
+}
+
+// abandon ends a command that started after its caller stopped waiting
+// for it, and removes its delivery file, which it may not have reached.
+func (p *process) abandon() {
+	p.kill()
+
+	if p.envFile != "" {
+		p.env.removeRemoteFile(p.envFile)
+	}
 }
 
 // A signal is retried while the server reports it undelivered.
