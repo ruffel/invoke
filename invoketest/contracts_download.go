@@ -2,6 +2,7 @@ package invoketest
 
 import (
 	"crypto/rand"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,6 +24,7 @@ func downloadContracts() []TestCase {
 		downloadFollowRejectsEscapes(),
 		downloadProgressTotals(),
 		downloadFailurePreservesDestination(),
+		missingSourceDoesNotExist(),
 		downloadTreeMergesIntoExisting(),
 	}
 }
@@ -195,6 +197,25 @@ func downloadTreeMergesIntoExisting() TestCase {
 			assert.Equal(t, "new", readHostFile(t, filepath.Join(local, "shared.txt")),
 				"a file the tree carries must replace its namesake")
 			assert.Equal(t, "added", readHostFile(t, filepath.Join(local, "added.txt")))
+		},
+	}
+}
+
+func missingSourceDoesNotExist() TestCase {
+	return TestCase{
+		Category:    CategoryTransfer,
+		Name:        "missing-source-does-not-exist",
+		Description: "A transfer whose source does not exist fails matching fs.ErrNotExist, in both directions, and is not retryable",
+		Run: func(t T, env invoke.Environment) {
+			missing := "/tmp/invoke-missing-" + rand.Text()
+
+			err := env.Download(t.Context(), missing, filepath.Join(t.TempDir(), "downloaded"))
+			assert.ErrorIs(t, err, fs.ErrNotExist, "a Download from a path that does not exist")
+			requireNotTransport(t, err, "a Download from a path that does not exist")
+
+			err = env.Upload(t.Context(), filepath.Join(t.TempDir(), "missing"), missing)
+			assert.ErrorIs(t, err, fs.ErrNotExist, "an Upload from a path that does not exist")
+			requireNotTransport(t, err, "an Upload from a path that does not exist")
 		},
 	}
 }

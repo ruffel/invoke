@@ -2,6 +2,7 @@ package docker
 
 import (
 	"errors"
+	"io/fs"
 	"testing"
 
 	"github.com/ruffel/invoke"
@@ -62,4 +63,26 @@ func TestClassifyStartReadsTheRightPattern(t *testing.T) {
 		require.ErrorAs(t, err, &transportErr,
 			"an unclassified start failure is the transport's to explain")
 	})
+}
+
+// TestClassifyTransferReportsAMissingPath pins how a path the daemon
+// cannot find is reported: as a missing file, which every other provider
+// reports, and still as ErrNotFound, which this one used to.
+func TestClassifyTransferReportsAMissingPath(t *testing.T) {
+	t.Parallel()
+
+	for _, message := range []string{
+		`Error response from daemon: Could not find the file /tmp/missing in container 3f2a`,
+		`Error response from daemon: lstat /var/lib/docker/overlay2/3f2a/merged/tmp/missing: no such file or directory`,
+	} {
+		err := classifyTransfer(errors.New(message))
+
+		require.ErrorIs(t, err, fs.ErrNotExist, "daemon message: %s", message)
+		require.ErrorIs(t, err, invoke.ErrNotFound, "callers checking the old sentinel must still find it")
+		assert.NotContains(t, err.Error(), "executable", "a missing file is not a missing executable")
+
+		var transportErr *invoke.TransportError
+
+		assert.NotErrorAs(t, err, &transportErr, "a missing path is not worth retrying")
+	}
 }
