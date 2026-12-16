@@ -108,7 +108,6 @@ func TestACommandThatMayHaveRunIsNotRetried(t *testing.T) {
 			env := &Environment{
 				client: tt.client,
 				cfg:    &Config{Timeout: 100 * time.Millisecond},
-				active: make(map[*process]struct{}),
 				life:   lifetime.New(),
 			}
 

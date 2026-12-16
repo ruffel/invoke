@@ -33,7 +33,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/client"
@@ -57,15 +56,9 @@ type Environment struct {
 	hasShell bool
 	shell    string
 
-	// life is what Close ends, taking in-flight transfers with it.
+	// life is what Close ends: the commands still running and the
+	// transfers in flight.
 	life *lifetime.Lifetime
-
-	// mu guards closed and active: the processes Close terminates, kept
-	// as the core providers keep theirs in internal/lifetime, which this
-	// module adopts once a release carries it.
-	mu     sync.Mutex
-	closed bool
-	active map[*process]struct{}
 }
 
 var _ invoke.Environment = (*Environment)(nil)
@@ -116,7 +109,6 @@ func NewFromConfig(ctx context.Context, cfg *Config) (*Environment, error) {
 	env := &Environment{
 		cfg:    cfg,
 		client: cli,
-		active: make(map[*process]struct{}),
 		life:   lifetime.New(),
 	}
 
@@ -156,8 +148,8 @@ func (e *Environment) Capabilities() invoke.Capabilities {
 
 // LookPath resolves name inside the container.
 func (e *Environment) LookPath(ctx context.Context, name string) (string, error) {
-	if err := e.checkOpen("lookpath"); err != nil {
-		return "", err
+	if err := e.life.Err(); err != nil {
+		return "", fmt.Errorf("docker: lookpath: %w", err)
 	}
 
 	if !e.hasShell {
@@ -187,36 +179,11 @@ func (e *Environment) LookPath(ctx context.Context, name string) (string, error)
 // The daemon client closes only its idle connections, so a call Close
 // does not own and that is already under way, such as a LookPath, runs
 // to its end; one begun afterwards fails with invoke.ErrClosed.
+//
+// A Close racing another returns only once the first has finished, client
+// included.
 func (e *Environment) Close() error {
-	e.mu.Lock()
-
-	if e.closed {
-		e.mu.Unlock()
-
-		// A Close racing another still waits for the transfers the first
-		// one stopped: returning while they unwind would let them run
-		// on past it.
-		e.life.Close()
-
-		return nil
-	}
-
-	e.closed = true
-
-	procs := make([]*process, 0, len(e.active))
-	for p := range e.active {
-		procs = append(procs, p)
-	}
-
-	e.mu.Unlock()
-
-	e.life.Close()
-
-	for _, p := range procs {
-		_ = p.Close()
-	}
-
-	return e.client.Close()
+	return e.life.CloseWith(e.client.Close)
 }
 
 // inspectContainer verifies the target exists and is running, so a
@@ -313,45 +280,4 @@ func (e *Environment) detectShell(ctx context.Context) (string, bool) {
 	}
 
 	return "sh", true
-}
-
-func (e *Environment) checkOpen(op string) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-
-	if e.closed {
-		return fmt.Errorf("docker: %s: %w", op, invoke.ErrClosed)
-	}
-
-	return nil
-}
-
-// track registers a running process so Close can terminate it, unless the
-// environment has closed in the meantime.
-//
-// Start checks the closed flag once at entry and then spends several
-// daemon round-trips creating the exec. A Close landing in that window has
-// already snapshotted the active set and moved on, so a process added
-// afterwards would run in a closed environment with nothing left to stop
-// it. Re-checking here under the same lock closes that gap: a process is
-// either registered before Close snapshots, and terminated with the rest,
-// or refused, and torn down by its caller.
-func (e *Environment) track(p *process) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-
-	if e.closed {
-		return fmt.Errorf("docker: start: %w", invoke.ErrClosed)
-	}
-
-	e.active[p] = struct{}{}
-
-	return nil
-}
-
-func (e *Environment) untrack(p *process) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-
-	delete(e.active, p)
 }
