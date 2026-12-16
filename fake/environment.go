@@ -84,7 +84,9 @@
 // mutate it directly, Upload and Download reach it through the shared
 // transfer engine the real providers use, and [Environment.FS] reads it
 // as a live [io/fs.FS] for assertions. A file an upload wrote is the
-// file test -f finds and the one fs.ReadFile returns.
+// file test -f finds and the one fs.ReadFile returns. A test arranges
+// its fixtures there directly with [Environment.WriteFile] and
+// [Environment.Symlink], which no real target offers.
 //
 // # What the fake does not simulate
 //

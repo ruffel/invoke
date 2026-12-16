@@ -1,6 +1,7 @@
 package fake
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"path"
@@ -102,18 +103,63 @@ func (v *vfs) writeFile(p string, content []byte, mode fs.FileMode) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
-	parent, ok := v.nodes[path.Dir(p)]
-	if !ok || !parent.dir {
-		return fmt.Errorf("fake: parent of %q does not exist", p)
+	return v.writeFileLocked(p, content, mode)
+}
+
+// writeFileLocked is writeFile for a caller holding the lock.
+func (v *vfs) writeFileLocked(p string, content []byte, mode fs.FileMode) error {
+	if err := v.parentIsDir("open", p); err != nil {
+		return err
 	}
 
 	if existing, exists := v.nodes[p]; exists && existing.dir {
-		return fmt.Errorf("fake: %q is a directory", p)
+		return &fs.PathError{Op: "open", Path: p, Err: errors.New("is a directory")}
 	}
 
 	v.nodes[p] = &vnode{content: append([]byte(nil), content...), mode: mode}
 
 	return nil
+}
+
+// writeThrough writes a regular file at p as os.WriteFile does: p's parent
+// is resolved through any link, and a link at p itself is followed to the
+// file it leads to. The resolution and the write are one step under the
+// lock, so a link made at p meanwhile cannot be replaced by the file
+// meant to be written through it.
+func (v *vfs) writeThrough(p string, content []byte, mode fs.FileMode) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+
+	lookup := func(q string) (vnode, bool) {
+		node, ok := v.nodes[q]
+		if !ok {
+			return vnode{}, false
+		}
+
+		return *node, true
+	}
+
+	target := "/"
+
+	if p != "/" {
+		dir, err := resolvePath(path.Dir(p), lookup)
+		if err != nil {
+			return err
+		}
+
+		target = path.Join(dir, path.Base(p))
+	}
+
+	if node, ok := v.nodes[target]; ok && node.link != "" {
+		resolved, err := resolvePath(target, lookup)
+		if err != nil {
+			return err
+		}
+
+		target = resolved
+	}
+
+	return v.writeFileLocked(target, content, mode)
 }
 
 // symlink commits a symbolic link, replacing any existing node.

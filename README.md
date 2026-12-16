@@ -206,13 +206,18 @@ refuses what it cannot run, naming it, rather than running it wrongly. A
 pipeline, a `||` list, a glob, a comment: each fails with `ErrNotSupported`
 instead of quietly meaning something else, and the builtins answer
 truthfully or refuse loudly. Script anything beyond the subset with
-`Handle`, or run it against a real target.
+`Handle`, or run it against a real target. Fixtures go straight into its
+filesystem with `WriteFile` and `Symlink`, and `FS` reads the result back
+as an `io/fs.FS`.
 
 ```go
 env := fake.New()
 env.Handle("systemctl", func(_ context.Context, cmd invoke.Command, s *fake.Session) int {
     return 0
 })
+
+// arrange what your code will find on the target
+_ = env.WriteFile("/etc/app/config.json", []byte(`{"ok":true}`), 0o644)
 
 // ... exercise your code against env ...
 
