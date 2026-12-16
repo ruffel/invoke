@@ -2,6 +2,7 @@ package fake
 
 import (
 	"context"
+	"errors"
 	"io"
 	"io/fs"
 	"path"
@@ -48,7 +49,7 @@ func dispatch(ctx context.Context, s *session, name string, args []string) (int,
 	case "sleep":
 		return runSleep(ctx, s, args)
 	case "cat":
-		return runCat(ctx, s)
+		return runCat(ctx, s, args)
 	case "echo":
 		return writeLine(s, strings.Join(args, " "))
 	case "printf":
@@ -131,7 +132,124 @@ func runSleep(ctx context.Context, s *session, args []string) (int, bool) {
 // responsive.
 const copyChunkBytes = 32 * 1024
 
-func runCat(ctx context.Context, s *session) (int, bool) {
+// runCat writes its operands to standard output in order: each a file on
+// the target, or standard input for "-" or for no operand at all. A file
+// it cannot read is named on standard error and makes the exit 1, as a
+// real cat's does, and the rest are still written. Flags are refused,
+// never ignored: one read as a file name would answer something no real
+// cat does.
+func runCat(ctx context.Context, s *session, args []string) (int, bool) {
+	operands, ok := catOperands(args)
+	if !ok {
+		_, _ = io.WriteString(s.stderr, "cat: only file operands, - and -- are simulated; flags are not\n")
+
+		return 2, false
+	}
+
+	status := 0
+
+	for _, operand := range operands {
+		if ctx.Err() != nil {
+			return -1, true
+		}
+
+		code, canceled := catOperand(ctx, s, operand)
+		if canceled {
+			return -1, true
+		}
+
+		status = max(status, code)
+	}
+
+	return status, false
+}
+
+// catOperands returns what cat is to read, refusing a flag. With none, it
+// reads standard input.
+func catOperands(args []string) ([]string, bool) {
+	var operands []string
+
+	options := true
+
+	for _, arg := range args {
+		switch {
+		case options && arg == "--":
+			options = false
+		case options && len(arg) > 1 && strings.HasPrefix(arg, "-"):
+			return nil, false
+		default:
+			operands = append(operands, arg)
+		}
+	}
+
+	if len(operands) == 0 {
+		operands = []string{"-"}
+	}
+
+	return operands, true
+}
+
+// catOperand writes one operand: standard input for "-", and otherwise the
+// file it names, followed through links as a real cat follows them.
+func catOperand(ctx context.Context, s *session, operand string) (int, bool) {
+	if operand == "-" {
+		return catStdin(ctx, s)
+	}
+
+	resolved, err := vfsFS{v: s.fs}.Resolve(vfsClean(s.dir, operand))
+	if err != nil {
+		_, _ = io.WriteString(s.stderr, "cat: "+operand+": "+catReason(err)+"\n")
+
+		return 1, false
+	}
+
+	node, ok := s.fs.snapshot(resolved)
+
+	switch {
+	case !ok:
+		_, _ = io.WriteString(s.stderr, "cat: "+operand+": No such file or directory\n")
+
+		return 1, false
+	case node.dir:
+		_, _ = io.WriteString(s.stderr, "cat: "+operand+": Is a directory\n")
+
+		return 1, false
+	case strings.HasSuffix(operand, "/"):
+		// Cleaning drops a trailing separator, but it asks for a
+		// directory, and a real cat given one after a file's name fails.
+		_, _ = io.WriteString(s.stderr, "cat: "+operand+": Not a directory\n")
+
+		return 1, false
+	}
+
+	if _, err := s.stdout.Write(node.content); err != nil {
+		return 1, false
+	}
+
+	return 0, false
+}
+
+// catReason words a failed lookup as cat reports it: a missing entry,
+// or else the store's own reason — a parent that is not a directory, or a
+// chain of links that does not end — with its first letter raised, as
+// the C library's messages read.
+func catReason(err error) string {
+	if errors.Is(err, fs.ErrNotExist) {
+		return "No such file or directory"
+	}
+
+	var pathErr *fs.PathError
+	if !errors.As(err, &pathErr) || pathErr.Err.Error() == "" {
+		return "Not a directory"
+	}
+
+	reason := pathErr.Err.Error()
+
+	return strings.ToUpper(reason[:1]) + reason[1:]
+}
+
+// catStdin copies standard input to standard output until it ends.
+func catStdin(ctx context.Context, s *session) (int, bool) {
 	buf := make([]byte, copyChunkBytes)
 
 	for {

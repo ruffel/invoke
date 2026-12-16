@@ -705,6 +705,80 @@ func TestBuiltinsAnswerTruthfullyOrRefuse(t *testing.T) {
 	}
 }
 
+// TestCatReadsItsOperands checks cat answers as a real one does: it reads
+// the files it is given, standard input for "-" or for none, and fails
+// naming a file it cannot read. It used to read standard input whatever it
+// was given, so cat of a missing file printed nothing and exited 0, and a
+// test written against the fake passed where a real target would fail.
+func TestCatReadsItsOperands(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		cmd        invoke.Command
+		stdin      string
+		wantExit   int
+		wantStdout string
+		inStderr   string
+	}{
+		{name: "a file", cmd: invoke.New("cat", "/etc/app.conf"), wantStdout: "port=80\n"},
+		{name: "files in order", cmd: invoke.New("cat", "/etc/app.conf", "/etc/extra.conf"), wantStdout: "port=80\nlog=on\n"},
+		{name: "standard input for -", cmd: invoke.New("cat", "-", "/etc/app.conf"), stdin: "in:", wantStdout: "in:port=80\n"},
+		{name: "standard input for none", cmd: invoke.New("cat"), stdin: "piped", wantStdout: "piped"},
+		{name: "operands after --", cmd: invoke.New("cat", "--", "/etc/app.conf"), wantStdout: "port=80\n"},
+		{name: "relative to the working directory", cmd: invoke.Command{Path: "cat", Args: []string{"app.conf"}, Dir: "/etc"}, wantStdout: "port=80\n"},
+		{name: "through a link", cmd: invoke.New("cat", "/etc/current"), wantStdout: "port=80\n"},
+		{name: "a missing file", cmd: invoke.New("cat", "/etc/missing"), wantExit: 1, inStderr: "cat: /etc/missing: No such file or directory"},
+		{
+			name: "the files it can read, then fails", cmd: invoke.New("cat", "/etc/missing", "/etc/app.conf"),
+			wantExit: 1, wantStdout: "port=80\n", inStderr: "No such file or directory",
+		},
+		{name: "a directory", cmd: invoke.New("cat", "/etc"), wantExit: 1, inStderr: "cat: /etc: Is a directory"},
+		{name: "a file named as a directory", cmd: invoke.New("cat", "/etc/app.conf/"), wantExit: 1, inStderr: "cat: /etc/app.conf/: Not a directory"},
+		{name: "a file as a parent", cmd: invoke.New("cat", "/etc/app.conf/x"), wantExit: 1, inStderr: "cat: /etc/app.conf/x: Not a directory"},
+		{name: "a link loop", cmd: invoke.New("cat", "/etc/loop"), wantExit: 1, inStderr: "cat: /etc/loop: Too many levels of symbolic links"},
+		{name: "a flag is refused", cmd: invoke.New("cat", "-n", "/etc/app.conf"), wantExit: 2, inStderr: "simulated"},
+		{name: "from a script", cmd: invoke.Shell("cat /etc/app.conf"), wantStdout: "port=80\n"},
+	}
+
+	src := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(src, "app.conf"), []byte("port=80\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(src, "extra.conf"), []byte("log=on\n"), 0o600))
+	require.NoError(t, os.Symlink("app.conf", filepath.Join(src, "current")))
+	require.NoError(t, os.Symlink("loop", filepath.Join(src, "loop")))
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			env := fake.New()
+
+			t.Cleanup(func() { _ = env.Close() })
+
+			require.NoError(t, env.Upload(t.Context(), src, "/etc"), "seeding the files")
+
+			var stdout, stderr bytes.Buffer
+
+			proc, err := env.Start(t.Context(), tt.cmd,
+				invoke.IO{Stdin: strings.NewReader(tt.stdin), Stdout: &stdout, Stderr: &stderr})
+			require.NoError(t, err)
+
+			res, waitErr := proc.Wait()
+			assert.Equal(t, tt.wantExit, res.ExitCode, "exit code must match a real cat's; stderr: %s", stderr.String())
+
+			if tt.wantExit == 0 {
+				assert.NoError(t, waitErr)
+			}
+
+			assert.Equal(t, tt.wantStdout, stdout.String(), "stdout")
+
+			if tt.inStderr != "" {
+				assert.Contains(t, stderr.String(), tt.inStderr, "the failure must say what went wrong")
+			}
+		})
+	}
+}
+
 // TestBracedNamesAndSpacedRedirectsRun pins the two spellings the shell
 // accepts as part of its subset: ${NAME} is the same expansion as
 // $NAME, and a space before /dev/null is the same redirection as the
