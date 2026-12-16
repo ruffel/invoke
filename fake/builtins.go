@@ -198,12 +198,7 @@ func catOperand(ctx context.Context, s *session, operand string) (int, bool) {
 
 	resolved, err := vfsFS{v: s.fs}.Resolve(vfsClean(s.dir, operand))
 	if err != nil {
-		reason := "No such file or directory"
-		if !errors.Is(err, fs.ErrNotExist) {
-			reason = "Not a directory"
-		}
-
-		_, _ = io.WriteString(s.stderr, "cat: "+operand+": "+reason+"\n")
+		_, _ = io.WriteString(s.stderr, "cat: "+operand+": "+catReason(err)+"\n")
 
 		return 1, false
 	}
@@ -219,6 +214,12 @@ func catOperand(ctx context.Context, s *session, operand string) (int, bool) {
 		_, _ = io.WriteString(s.stderr, "cat: "+operand+": Is a directory\n")
 
 		return 1, false
+	case strings.HasSuffix(operand, "/"):
+		// Cleaning drops a trailing separator, but it asks for a
+		// directory, and a real cat given one after a file's name fails.
+		_, _ = io.WriteString(s.stderr, "cat: "+operand+": Not a directory\n")
+
+		return 1, false
 	}
 
 	if _, err := s.stdout.Write(node.content); err != nil {
@@ -226,6 +227,25 @@ func catOperand(ctx context.Context, s *session, operand string) (int, bool) {
 	}
 
 	return 0, false
+}
+
+// catReason words a failed lookup as cat reports it: a missing entry,
+// or else the store's own reason — a parent that is not a directory, or a
+// chain of links that does not end — with its first letter raised, as
+// the C library's messages read.
+func catReason(err error) string {
+	if errors.Is(err, fs.ErrNotExist) {
+		return "No such file or directory"
+	}
+
+	var pathErr *fs.PathError
+	if !errors.As(err, &pathErr) || pathErr.Err.Error() == "" {
+		return "Not a directory"
+	}
+
+	reason := pathErr.Err.Error()
+
+	return strings.ToUpper(reason[:1]) + reason[1:]
 }
 
 // catStdin copies standard input to standard output until it ends.

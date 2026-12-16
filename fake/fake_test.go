@@ -734,6 +734,9 @@ func TestCatReadsItsOperands(t *testing.T) {
 			wantExit: 1, wantStdout: "port=80\n", inStderr: "No such file or directory",
 		},
 		{name: "a directory", cmd: invoke.New("cat", "/etc"), wantExit: 1, inStderr: "cat: /etc: Is a directory"},
+		{name: "a file named as a directory", cmd: invoke.New("cat", "/etc/app.conf/"), wantExit: 1, inStderr: "cat: /etc/app.conf/: Not a directory"},
+		{name: "a file as a parent", cmd: invoke.New("cat", "/etc/app.conf/x"), wantExit: 1, inStderr: "cat: /etc/app.conf/x: Not a directory"},
+		{name: "a link loop", cmd: invoke.New("cat", "/etc/loop"), wantExit: 1, inStderr: "cat: /etc/loop: Too many levels of symbolic links"},
 		{name: "a flag is refused", cmd: invoke.New("cat", "-n", "/etc/app.conf"), wantExit: 2, inStderr: "simulated"},
 		{name: "from a script", cmd: invoke.Shell("cat /etc/app.conf"), wantStdout: "port=80\n"},
 	}
@@ -742,6 +745,7 @@ func TestCatReadsItsOperands(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(src, "app.conf"), []byte("port=80\n"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(src, "extra.conf"), []byte("log=on\n"), 0o600))
 	require.NoError(t, os.Symlink("app.conf", filepath.Join(src, "current")))
+	require.NoError(t, os.Symlink("loop", filepath.Join(src, "loop")))
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
