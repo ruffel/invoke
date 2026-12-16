@@ -647,6 +647,13 @@ func (e *Environment) runRaw(ctx context.Context, argv []string) (string, int, e
 
 	defer attach.Close()
 
+	// The attached stream is a hijacked connection that ctx no longer
+	// governs, so a daemon that stalls mid-stream would hold the read
+	// below past ctx, and Close with it. Closing the stream when ctx ends
+	// is what releases the read.
+	stop := context.AfterFunc(ctx, attach.Close)
+	defer stop()
+
 	var stdout, stderr bytes.Buffer
 
 	if _, err := stdcopy.StdCopy(&stdout, &stderr, attach.Reader); err != nil {

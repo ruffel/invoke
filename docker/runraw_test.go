@@ -91,3 +91,48 @@ func TestRunRawRefusesAnExecThatNeverStops(t *testing.T) {
 		"a status that never settles must be reported as unresolved, not invented as exit zero")
 	assert.Equal(t, -1, code)
 }
+
+// stalledStreamClient serves an exec whose attached stream stays open
+// and never carries a byte, as a daemon that stalls mid-stream does.
+type stalledStreamClient struct {
+	settleStubClient
+
+	server net.Conn
+}
+
+func (c *stalledStreamClient) ExecAttach(_ context.Context, _ string, _ client.ExecAttachOptions) (client.ExecAttachResult, error) {
+	server, clientSide := net.Pipe()
+	c.server = server
+
+	return client.ExecAttachResult{HijackedResponse: client.NewHijackedResponse(clientSide, "")}, nil
+}
+
+// TestRunRawReturnsWhenItsContextEndsMidStream pins runRaw to its context
+// while it reads the exec's output. The stream is a hijacked connection
+// that ctx does not reach, so a stalled daemon held the read, and with it
+// Close, which waits for the lookups and transfers running through here.
+func TestRunRawReturnsWhenItsContextEndsMidStream(t *testing.T) {
+	t.Parallel()
+
+	stub := &stalledStreamClient{}
+	env := &Environment{client: stub, cfg: &Config{Timeout: time.Second}}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+
+	done := make(chan error, 1)
+
+	go func() {
+		_, _, err := env.runRaw(ctx, []string{"probe"})
+		done <- err
+	}()
+
+	select {
+	case err := <-done:
+		require.Error(t, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("runRaw went on reading a stalled stream after its context ended")
+	}
+
+	_ = stub.server.Close()
+}
