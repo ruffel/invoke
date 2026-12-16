@@ -10,6 +10,12 @@ import (
 // all of them satisfy the same behavioral contracts (verified by the
 // invoketest suite), so swapping targets does not change semantics.
 //
+// Implementations outside this module are welcome: hold one to the same
+// contracts with [github.com/ruffel/invoke/invoketest.Verify]. This
+// interface, like [Process], gains no methods within v1, so an
+// implementation that compiles against one v1 release compiles against
+// every later one.
+//
 // Lifecycle: Close is idempotent. After Close, every method fails with an
 // error wrapping [ErrClosed], and processes still running are terminated.
 // A transfer in flight is stopped, and Close waits for it to unwind: it
