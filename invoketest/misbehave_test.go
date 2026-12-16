@@ -1042,6 +1042,7 @@ func defectCatalog() []defectCase {
 		{name: "unpreserved symlink carried silently", contract: "transfer/symlink-unsupported-errors", defects: defects{stripSymlinkPreserve: true}},
 		{name: "same-path truncates source", contract: "transfer/same-path-preserves-source", defects: defects{destroySamePath: true}},
 		{name: "linked source sent as a link", contract: "transfer/linked-source-is-followed", defects: defects{preserveLinkedSource: true}},
+		{name: "dangling source sent as a link", contract: "transfer/dangling-linked-source-does-not-exist", defects: defects{preserveLinkedSource: true}},
 		{name: "follow lies on escape", contract: "transfer/follow-rejects-escapes", defects: defects{followLies: true}},
 		{name: "follow lies on content", contract: "transfer/symlink-follow-copies-content", defects: defects{followLies: true}},
 		{name: "forced special skip", contract: "transfer/special-files-error-by-default", defects: defects{alwaysSkipSpecial: true}},

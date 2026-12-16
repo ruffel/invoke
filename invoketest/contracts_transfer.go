@@ -62,6 +62,7 @@ func transferContracts() []TestCase {
 		transferEmptyFilesAndDirs(),
 		transferSymlinksPreserve(),
 		linkedSourceIsFollowed(),
+		danglingLinkedSourceDoesNotExist(),
 		transferSymlinkUnsupportedErrors(),
 		transferSymlinkFollowCopiesContent(),
 		transferFollowRejectsEscapes(),
@@ -684,6 +685,49 @@ func linkedSourceIsFollowed() TestCase {
 				} {
 					assertArrivedWhole(t, local, arrived.path, arrived.want, name)
 				}
+			}
+		},
+	}
+}
+
+func danglingLinkedSourceDoesNotExist() TestCase {
+	return TestCase{
+		Category: CategoryTransfer,
+		Name:     "dangling-linked-source-does-not-exist",
+		Description: "A transfer's source that is a link to nothing fails matching fs.ErrNotExist, in both directions " +
+			"and whatever the symlink policy, and leaves an existing destination as it was",
+		Gate: func(caps invoke.Capabilities) (bool, string) {
+			return caps.SymlinkPreserve, seedingNeedsSymlinks
+		},
+		Run: func(t T, env invoke.Environment) {
+			srcDir := t.TempDir()
+			require.NoError(t, os.Symlink("nowhere", filepath.Join(srcDir, "gone")), "symlink")
+
+			remote := "/tmp/invoke-xfer-" + rand.Text()
+			defer cleanupTargetPath(t, env, remote)
+
+			// The link travels as a link, so the target has one to be named.
+			require.NoError(t, env.Upload(t.Context(), srcDir, remote+"/seed"), "seeding Upload")
+
+			existing := writeHostFixture(t, t.TempDir(), "existing.txt", "untouched")
+
+			for name, policy := range linkPolicies {
+				opt := invoke.WithSymlinks(policy)
+				up := remote + "/up-" + name
+
+				require.NoErrorf(t, env.Upload(t.Context(), existing, up), "seeding the destination under %s", name)
+
+				err := env.Upload(t.Context(), filepath.Join(srcDir, "gone"), up, opt)
+				assert.ErrorIsf(t, err, fs.ErrNotExist, "uploading a link to nothing under %s", name)
+
+				local := filepath.Join(t.TempDir(), "readback")
+				if assert.NoErrorf(t, env.Download(t.Context(), up, local), "reading back the destination under %s", name) {
+					assert.Equalf(t, "untouched", readHostFile(t, local), "the Upload destination changed under %s", name)
+				}
+
+				err = env.Download(t.Context(), remote+"/seed/gone", existing, opt)
+				assert.ErrorIsf(t, err, fs.ErrNotExist, "downloading a link to nothing under %s", name)
+				assert.Equalf(t, "untouched", readHostFile(t, existing), "the Download destination changed under %s", name)
 			}
 		},
 	}
