@@ -265,8 +265,9 @@ none. Refused variables travel in a file only the login user can read,
 which the command line sources and deletes before the command runs, so
 values never appear in a remote process table. The file goes in the first
 of `$TMPDIR`, `/tmp`, `/var/tmp`, `/dev/shm`, `/run` or the login user's
-home that the user can write; with none of them, the command fails rather
-than run without its variables. `WithCommandLineEnv` puts
+home that the user can write and nobody else can replace a file in (owned
+by root or the user, and sticky if others can write it); with none of them,
+the command fails rather than run without its variables. `WithCommandLineEnv` puts
 them on the command line instead, where every account on the host can read
 them.
 

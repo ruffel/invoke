@@ -62,10 +62,15 @@ func TestScratchProbeChoosesAWritableDirectory(t *testing.T) {
 	tests := []struct {
 		name   string
 		tmpdir string
-		chosen bool // whether TMPDIR itself must be the answer
+		mode   os.FileMode // applied to tmpdir when set
+		chosen bool        // whether TMPDIR itself must be the answer
 		skip   bool
 	}{
 		{name: "a writable TMPDIR comes first", tmpdir: t.TempDir(), chosen: true},
+		{name: "a TMPDIR only its owner can write", tmpdir: t.TempDir(), mode: 0o700, chosen: true},
+		{name: "a sticky TMPDIR anyone can write", tmpdir: t.TempDir(), mode: 0o777 | os.ModeSticky, chosen: true},
+		{name: "a TMPDIR anyone can write without the sticky bit is refused", tmpdir: t.TempDir(), mode: 0o777},
+		{name: "a TMPDIR its group can write without the sticky bit is refused", tmpdir: t.TempDir(), mode: 0o770},
 		{name: "a TMPDIR that does not exist is skipped", tmpdir: filepath.Join(t.TempDir(), "missing")},
 		{name: "a relative TMPDIR is skipped", tmpdir: "relative-tmp"},
 		{name: "a TMPDIR that is a file is skipped", tmpdir: notADir},
@@ -78,6 +83,10 @@ func TestScratchProbeChoosesAWritableDirectory(t *testing.T) {
 
 			if tt.skip {
 				t.Skip("root writes a read-only directory regardless")
+			}
+
+			if tt.mode != 0 {
+				require.NoError(t, os.Chmod(tt.tmpdir, tt.mode))
 			}
 
 			home := t.TempDir()
@@ -101,6 +110,29 @@ func TestScratchProbeChoosesAWritableDirectory(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestScratchProbeRefusesADirectoryAnotherAccountOwns checks a directory
+// owned by an account other than root or the login user is passed over,
+// since its owner can replace any entry in it whatever its mode. Making
+// such a directory needs root, so the probe is told it runs as another
+// account instead, through an id earlier on PATH.
+func TestScratchProbeRefusesADirectoryAnotherAccountOwns(t *testing.T) {
+	t.Parallel()
+
+	if os.Geteuid() == 0 {
+		t.Skip("the test's directories are root's, which the probe accepts from anyone")
+	}
+
+	bin := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(bin, "id"), []byte("#!/bin/sh\necho 99999\n"), 0o700))
+
+	tmpdir := t.TempDir()
+
+	out, code := runShell(t, scratchProbeScript("probetest"), "",
+		"TMPDIR="+tmpdir, "HOME="+t.TempDir(), "PATH="+bin+":"+os.Getenv("PATH"))
+
+	assert.NotEqual(t, tmpdir+"\n", out, "a directory another account owns was chosen (exit %d)", code)
 }
 
 // TestPickScratchReadsTheProbesAnswer pins how the probe's answer is read,
@@ -315,6 +347,12 @@ func TestDeliveryGuardMarkerSurvivesNoclobber(t *testing.T) {
 
 			return victim
 		}},
+		{name: "a dangling link at the marker's name", taken: func(t *testing.T, marker string) string {
+			t.Helper()
+			require.NoError(t, os.Symlink(filepath.Join(filepath.Dir(marker), "nowhere"), marker))
+
+			return ""
+		}},
 	}
 
 	for _, tt := range tests {
@@ -337,14 +375,20 @@ func TestDeliveryGuardMarkerSurvivesNoclobber(t *testing.T) {
 			_, err := os.Stat(ran)
 			require.ErrorIs(t, err, os.ErrNotExist, "the command ran without its environment")
 
-			_, err = os.Stat(marker)
-			require.NoError(t, err, "nothing is at the marker's name, so the 93 would read as the command's own")
-
 			if spared != "" {
 				content, err := os.ReadFile(spared)
 				require.NoError(t, err)
 				assert.Equal(t, "keep", string(content), "the marker was written through an existing name")
 			}
+
+			_, code = runShell(t, deliveryCheckCommand(file), "")
+			require.Equal(t, 0, code, "askDelivery finds no marker, so the 93 would read as the command's own")
+
+			_, err = os.Lstat(marker)
+			assert.ErrorIs(t, err, os.ErrNotExist, "askDelivery must remove the marker it found")
+
+			_, err = os.Stat(filepath.Join(dir, "nowhere"))
+			assert.ErrorIs(t, err, os.ErrNotExist, "the marker was written through a dangling link")
 		})
 	}
 
@@ -364,5 +408,25 @@ func TestDeliveryGuardMarkerSurvivesNoclobber(t *testing.T) {
 
 		_, err := os.Stat(file)
 		assert.ErrorIs(t, err, os.ErrNotExist, "the delivery file must be gone once read")
+
+		_, code = runShell(t, deliveryCheckCommand(file), "")
+		assert.Equal(t, 1, code, "askDelivery found a marker a delivered command never left")
 	})
+}
+
+// TestEnvFilePathKeepsTheProbedDirectory checks the delivery file is
+// named inside the directory the probe checked, as written: cleaning away
+// a .. that follows a link would name another directory.
+func TestEnvFilePathKeepsTheProbedDirectory(t *testing.T) {
+	t.Parallel()
+
+	for dir, want := range map[string]string{
+		"/tmp":            "/tmp/.invoke-env-X",
+		"/tmp/":           "/tmp/.invoke-env-X",
+		"/":               "/.invoke-env-X",
+		"/home/link/..":   "/home/link/../.invoke-env-X",
+		"/tmp/with space": "/tmp/with space/.invoke-env-X",
+	} {
+		assert.Equal(t, want, envFilePath(dir, "X"), "dir %q", dir)
+	}
 }

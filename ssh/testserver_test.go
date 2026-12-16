@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -769,7 +770,7 @@ func (s *testServer) handleSession(channel ssh.Channel, requests <-chan *ssh.Req
 			// Only the command-carrying exec is refused: its prologue
 			// starts with the readability guard. The write and any
 			// cleanup pass, so the orphan is the fix's to remove.
-			if s.refuseEnvCommandExec && envFilePattern.MatchString(line) && strings.Contains(line, "[ -r ") {
+			if s.refuseEnvCommandExec && namesEnvFile(line) && strings.Contains(line, "[ -r ") {
 				reply(req, false)
 
 				continue
@@ -928,7 +929,7 @@ func (s *testServer) stagedLine(line string) string {
 		// staged.
 		return "echo " + s.unameOutput
 
-	case s.failEnvWrites && strings.Contains(line, "cat > '") && envFilePattern.MatchString(line):
+	case s.failEnvWrites && strings.Contains(line, "cat > '") && namesEnvFile(line):
 		return line + "; exit 1"
 
 	case s.noScratch && strings.Contains(line, scratchProbeEntry):
@@ -1130,14 +1131,73 @@ func readString(b []byte) (string, []byte) {
 // directory creates, and so in its command line.
 const scratchProbeEntry = "/.invoke-probe-"
 
-// envFilePattern matches a delivery file's path inside a command line,
-// in whichever directory the probe chose.
-var envFilePattern = regexp.MustCompile(`(?:/[^\s'/]+)*/\.invoke-env-[A-Za-z0-9]+`)
+// envFileName matches the name of a delivery file, without its directory.
+var envFileName = regexp.MustCompile(`^\.invoke-env-[A-Za-z0-9]+$`)
+
+// envFilesNamedIn returns the delivery files a command line names, in
+// whichever directory the probe chose. The paths are read back out of
+// their quoting, so a directory with spaces or quotes in its name comes
+// back whole.
+func envFilesNamedIn(line string) []string {
+	var files []string
+
+	for _, word := range quotedWords(line) {
+		if strings.HasPrefix(word, "/") && envFileName.MatchString(path.Base(word)) {
+			files = append(files, word)
+		}
+	}
+
+	return files
+}
+
+// namesEnvFile reports whether a command line names a delivery file.
+func namesEnvFile(line string) bool {
+	return len(envFilesNamedIn(line)) > 0
+}
+
+// quotedWords decodes every argument a command line carries in the form
+// quoteArg gives it: single-quoted runs, joined by \' for each quote the
+// argument holds.
+func quotedWords(line string) []string {
+	var words []string
+
+	for i := 0; i < len(line); {
+		if line[i] != '\'' {
+			i++
+
+			continue
+		}
+
+		var word strings.Builder
+
+		for i < len(line) && line[i] == '\'' {
+			end := strings.IndexByte(line[i+1:], '\'')
+			if end < 0 {
+				return words
+			}
+
+			word.WriteString(line[i+1 : i+1+end])
+			i += end + 2
+
+			if !strings.HasPrefix(line[i:], `\'`) {
+				break
+			}
+
+			word.WriteByte('\'')
+
+			i += 2
+		}
+
+		words = append(words, word.String())
+	}
+
+	return words
+}
 
 // removeEnvFilesNamedIn deletes every delivery file a command line
 // names, standing in for a tmp cleaner racing the shell.
 func removeEnvFilesNamedIn(line string) {
-	for _, path := range envFilePattern.FindAllString(line, -1) {
+	for _, path := range envFilesNamedIn(line) {
 		_ = os.Remove(path)
 	}
 }

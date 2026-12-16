@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"path"
 	"strconv"
 	"strings"
 	"sync"
@@ -78,9 +77,7 @@ func (e *Environment) askDelivery(path string) deliveryVerdict {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(context.Background()), cleanupTimeout)
 	defer cancel()
 
-	marker := quoteArg(path + undeliveredSuffix)
-
-	_, code, err := e.runRaw(ctx, "[ -e "+marker+" ] || exit 1; rm -f "+marker+"; exit 0")
+	_, code, err := e.runRaw(ctx, deliveryCheckCommand(path))
 
 	switch {
 	case err != nil:
@@ -92,6 +89,19 @@ func (e *Environment) askDelivery(path string) deliveryVerdict {
 	default:
 		return deliveryUnknown
 	}
+}
+
+// deliveryCheckCommand is the command line askDelivery runs: it exits 0
+// when the guard for path left its marker, removing it, and 1 when not.
+//
+// Anything at the marker's name counts, a link included, whether or not
+// it leads anywhere: the guard makes the marker under set -C, which
+// refuses a name already taken, and a link left dangling is no less
+// taken. Only the guard could have known the name to put it there.
+func deliveryCheckCommand(path string) string {
+	marker := quoteArg(path + undeliveredSuffix)
+
+	return "{ [ -e " + marker + " ] || [ -h " + marker + " ]; } || exit 1; rm -f " + marker + "; exit 0"
 }
 
 // envGuardOutcome decides what a status of envDeliveryFailed on the file
@@ -162,13 +172,22 @@ func (e *Environment) deliverEnv(ctx context.Context, session *ssh.Session, env 
 	// A name no concurrent command, and no attacker, can predict: a
 	// predictable name is one that can be created first, so the file
 	// would be written to something somebody else owns.
-	file := path.Join(dir, ".invoke-env-"+rand.Text())
+	file := envFilePath(dir, rand.Text())
 
 	if err := e.writeRemoteFile(ctx, file, exportScript(refused)); err != nil {
 		return "", "", notDelivered(err)
 	}
 
 	return sourcePrologue(file), file, nil
+}
+
+// envFilePath names the delivery file called .invoke-env-name in dir.
+//
+// It is joined as written rather than cleaned: the probe checked the
+// directory it was given, and cleaning away a .. that follows a link
+// names a different one.
+func envFilePath(dir, name string) string {
+	return strings.TrimRight(dir, "/") + "/.invoke-env-" + name
 }
 
 // scratchCache remembers the directory the file route writes in, once a
@@ -214,7 +233,8 @@ func (c *scratchCache) get(ctx context.Context, probe func(context.Context) (str
 
 // errNoScratch reports that no candidate directory could be written.
 var errNoScratch = errors.New(
-	"no directory the login user can write was found among $TMPDIR, /tmp, /var/tmp, /dev/shm, /run and $HOME")
+	"no directory the login user can write, and nobody else can replace a file in, " +
+		"was found among $TMPDIR, /tmp, /var/tmp, /dev/shm, /run and $HOME")
 
 // scratchDir returns a directory the login user can create files in,
 // for the delivery file, probing the server the first time it is needed.
@@ -254,21 +274,39 @@ func pickScratch(out string, code int, err error) (string, error) {
 }
 
 // scratchProbeScript prints the first directory the login user can create
-// an entry in, and exits 1 when there is none. name is a name no one else
-// can predict, of letters and digits only.
+// an entry in, and that nobody else can take an entry away from, and exits
+// 1 when there is none. name is a name no one else can predict, of letters
+// and digits only.
 //
-// An entry is created to find out, because a directory can be marked
-// writable on a filesystem mounted read-only. The entry is a directory,
-// because mkdir never follows a link: another user of a shared directory
-// cannot plant one at the name and have the probe write through it. A
-// relative directory is skipped, because a command run in another working
-// directory would look for the file somewhere else.
+// The file is sourced as the login user, so whoever can replace it after
+// it is written can run what they like as that user. set -C and an
+// unpredictable name guard its creation, not its replacement: in a
+// directory others can write, any of them can rename it away and put
+// their own in its place, unless the sticky bit limits that to the
+// entry's owner and the directory's. So a directory that its group or
+// everyone can write is refused without the sticky bit, and one owned by
+// anybody but root or the login user is refused outright, its owner
+// being able to replace entries whatever the mode. A failure to tell
+// refuses the directory too. find, ls -n and id are POSIX, unlike test
+// -O; find's -prune keeps it to the directory itself.
+//
+// Writability is found by creating an entry, because a directory can be
+// marked writable on a filesystem mounted read-only. The entry is a
+// directory, because mkdir never follows a link: another user of a shared
+// directory cannot plant one at the name and have the probe write through
+// it. A relative directory is skipped, because a command run in another
+// working directory would look for the file somewhere else.
 func scratchProbeScript(name string) string {
 	entry := `"$d/.invoke-probe-` + name + `"`
 
-	return `for d in "${TMPDIR:-}" /tmp /var/tmp /dev/shm /run "${HOME:-}"; do ` +
+	return `u=$(id -u) || exit 1; ` +
+		`for d in "${TMPDIR:-}" /tmp /var/tmp /dev/shm /run "${HOME:-}"; do ` +
 		`case "$d" in /*) ;; *) continue ;; esac; ` +
 		`[ -d "$d" ] || continue; ` +
+		`o=$(ls -ldn "$d" | awk '{ print $3 }') || continue; ` +
+		`[ "$o" = 0 ] || [ "$o" = "$u" ] || continue; ` +
+		`s=$(find "$d" -prune \( -perm -0002 -o -perm -0020 \) ! -perm -1000 -print) || continue; ` +
+		`[ -z "$s" ] || continue; ` +
 		`if mkdir ` + entry + ` 2>/dev/null; then rmdir ` + entry + `; printf '%s\n' "$d"; exit 0; fi; ` +
 		`done; exit 1`
 }

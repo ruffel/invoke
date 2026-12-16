@@ -292,14 +292,27 @@ func deliveredEnvFile(t *testing.T, srv *testServer) string {
 	t.Helper()
 
 	for _, line := range srv.recordedExecs() {
-		if m := envFilePattern.FindString(line); m != "" {
-			return m
+		if files := envFilesNamedIn(line); len(files) > 0 {
+			return files[0]
 		}
 	}
 
 	t.Fatal("no delivery file appears in the recorded execs")
 
 	return ""
+}
+
+// TestEnvFilesNamedInReadsQuotedPaths checks the helper the file-route
+// tests rely on recovers a delivery file's path from its quoting whole,
+// spaces and quotes included, and passes over the guard's marker.
+func TestEnvFilesNamedInReadsQuotedPaths(t *testing.T) {
+	t.Parallel()
+
+	line := `[ -r '/tmp/it'\''s here/.invoke-env-ABC' ] || { true >'/tmp/it'\''s here/.invoke-env-ABC.undelivered'; }; ` +
+		`printf '%s\n' x; exec 'printenv' 'TOKEN'`
+
+	assert.Equal(t, []string{"/tmp/it's here/.invoke-env-ABC"}, envFilesNamedIn(line))
+	assert.Empty(t, envFilesNamedIn("exec 'printenv' 'TOKEN'"))
 }
 
 // TestFileEnvRouteDeliversAndCleansUp runs the file-based delivery route
@@ -516,31 +529,47 @@ func TestFileEnvIsRemovedWhenItsWriteFails(t *testing.T) {
 
 // TestFileEnvRouteWritesInTheLoginsTMPDIR checks the delivery file goes
 // where the login says temporary files go, rather than to a /tmp that is
-// assumed, and that the directory is found once for every command.
+// assumed, and that the directory is found once for every command. A
+// TMPDIR whose name the shell would split or unquote is used as named.
 func TestFileEnvRouteWritesInTheLoginsTMPDIR(t *testing.T) {
 	t.Parallel()
 
-	tmpdir := t.TempDir()
+	for name, dirName := range map[string]string{
+		"plain":        "",
+		"with a space": "with space",
+		"with a quote": "it's",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 
-	srv := startTestServer(t, withRefusedEnv(), withLoginEnv("TMPDIR="+tmpdir))
-	env := dialServer(t, srv)
+			tmpdir := t.TempDir()
+			if dirName != "" {
+				tmpdir = filepath.Join(tmpdir, dirName)
+				require.NoError(t, os.Mkdir(tmpdir, 0o700))
+			}
 
-	for _, secret := range []string{"first-value", "second-value"} {
-		cmd := invoke.New("printenv", "TOKEN")
-		cmd.Env = []string{"TOKEN=" + secret}
+			srv := startTestServer(t, withRefusedEnv(), withLoginEnv("TMPDIR="+tmpdir))
+			env := dialServer(t, srv)
 
-		out, result, err := runOutput(t, env, cmd)
-		require.NoError(t, err)
-		require.Equal(t, 0, result.ExitCode, "the variable did not reach the command")
-		assert.Equal(t, secret, strings.TrimSpace(out), "the variable did not reach the command")
+			for _, secret := range []string{"first-value", "second-value"} {
+				cmd := invoke.New("printenv", "TOKEN")
+				cmd.Env = []string{"TOKEN=" + secret}
+
+				out, result, err := runOutput(t, env, cmd)
+				require.NoError(t, err)
+				require.Equal(t, 0, result.ExitCode, "the variable did not reach the command")
+				assert.Equal(t, secret, strings.TrimSpace(out), "the variable did not reach the command")
+			}
+
+			assert.Equal(t, tmpdir, filepath.Dir(deliveredEnvFile(t, srv)),
+				"the delivery file was not written in TMPDIR")
+			assert.Equal(t, 1, srv.probesRun(), "the directory must be found once, not for every command")
+
+			entries, err := os.ReadDir(tmpdir)
+			require.NoError(t, err)
+			assert.Empty(t, entries, "the route left something behind in TMPDIR")
+		})
 	}
-
-	assert.Equal(t, tmpdir, filepath.Dir(deliveredEnvFile(t, srv)), "the delivery file was not written in TMPDIR")
-	assert.Equal(t, 1, srv.probesRun(), "the directory must be found once, not for every command")
-
-	entries, err := os.ReadDir(tmpdir)
-	require.NoError(t, err)
-	assert.Empty(t, entries, "the route left something behind in TMPDIR")
 }
 
 // TestFileEnvRouteSkipsATMPDIRItCannotUse checks a TMPDIR the file cannot

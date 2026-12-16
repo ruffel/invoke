@@ -267,10 +267,8 @@ func deliveryFileWritten(t *testing.T, srv *testServer) string {
 	t.Helper()
 
 	for _, line := range srv.recordedExecs() {
-		if _, rest, ok := strings.Cut(line, "cat > '"); ok {
-			if m := envFilePattern.FindString(rest); m != "" {
-				return m
-			}
+		if strings.Contains(line, "cat > '") && namesEnvFile(line) {
+			return envFilesNamedIn(line)[0]
 		}
 	}
 

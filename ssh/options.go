@@ -312,7 +312,9 @@ func WithTimeout(d time.Duration) Option {
 // file only the login user can read, which the command line sources and
 // deletes before the command runs. That route needs somewhere the login
 // user can write: the first of $TMPDIR, /tmp, /var/tmp, /dev/shm, /run
-// and $HOME that will take a file, and without one a command given
+// and $HOME that will take a file and that nobody else can replace one in
+// (owned by root or the login user, and sticky if others can write it),
+// and without one a command given
 // variables the server refuses fails rather than run without them. With
 // this option the refused variables are exported on the command line
 // instead — where they appear in the remote process table and every
