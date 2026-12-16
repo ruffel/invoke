@@ -26,10 +26,9 @@ updates:
       moby:
         patterns: ["github.com/moby/moby/*"]
     ignore:
-      # The core module is pinned to a released version by hand and
-      # repointed only at release time (see RELEASING.md). An automated
-      # bump here would propose a version that does not exist yet and
-      # collide with that process.
+      # Main's requirement on the core module is raised by hand, in the
+      # change that needs the newer core (see RELEASING.md). Releases set
+      # their own, so an automated bump would only be noise.
       - dependency-name: "github.com/ruffel/invoke"
 
   - package-ecosystem: github-actions
