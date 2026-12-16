@@ -58,6 +58,12 @@ func ContainsPath(root, path, sep string) bool {
 	return strings.HasPrefix(path, root)
 }
 
+// EndsInSeparator reports whether path ends in a separator and is not a
+// root, which cleaning leaves as it is.
+func (HostFS) EndsInSeparator(path string) bool {
+	return path != "" && os.IsPathSeparator(path[len(path)-1]) && filepath.Clean(path) != path
+}
+
 // Lstat stats path without following a trailing symlink.
 func (HostFS) Lstat(path string) (fs.FileInfo, error) {
 	return os.Lstat(path)

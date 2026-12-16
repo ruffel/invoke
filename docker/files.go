@@ -143,6 +143,11 @@ func (e *Environment) download(ctx context.Context, remotePath, localPath string
 		src = path.Clean(stat.Stat.LinkTarget)
 	}
 
+	if localPath != "" && os.IsPathSeparator(localPath[len(localPath)-1]) && filepath.Clean(localPath) != localPath {
+		return fmt.Errorf("docker: download: destination %q must not end in a separator: "+
+			"name the destination itself, not the directory to place it in", localPath)
+	}
+
 	dst, err := filepath.Abs(localPath)
 	if err != nil {
 		return fmt.Errorf("docker: download: %w", err)

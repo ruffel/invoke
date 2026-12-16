@@ -72,6 +72,7 @@ func transferContracts() []TestCase {
 		transferConcurrencyOneIsSequential(),
 		transferSamePathPreservesSource(),
 		transferCanceledBeforeStartDoesNothing(),
+		destinationEndingInSeparatorIsRefused(),
 	}
 }
 
@@ -746,6 +747,34 @@ func assertArrivedWhole(t T, local, rel, want, policy string) {
 
 	if content, err := os.ReadFile(filepath.Join(local, rel)); assert.NoErrorf(t, err, "%s under %s did not arrive", rel, policy) {
 		assert.Equalf(t, want, string(content), "%s under %s", rel, policy)
+	}
+}
+
+func destinationEndingInSeparatorIsRefused() TestCase {
+	return TestCase{
+		Category: CategoryTransfer,
+		Name:     "destination-ending-in-separator-is-refused",
+		Description: "A destination ending in a separator is refused in both directions, and nothing is created: " +
+			"\"into this directory\" and \"as this name\" are different transfers",
+		Run: func(t T, env invoke.Environment) {
+			src := writeHostFixture(t, t.TempDir(), "payload.txt", "payload")
+
+			remote := "/tmp/invoke-xfer-" + rand.Text()
+			defer cleanupTargetPath(t, env, remote)
+
+			require.NoError(t, env.Upload(t.Context(), src, remote+"/payload.txt"), "seeding Upload")
+
+			assert.Error(t, env.Upload(t.Context(), src, remote+"/uploads/"),
+				"an Upload to a destination ending in a separator succeeded")
+			assert.Error(t, env.Download(t.Context(), remote+"/uploads", filepath.Join(t.TempDir(), "probe")),
+				"a refused Upload created something at the destination")
+
+			local := t.TempDir()
+
+			assert.Error(t, env.Download(t.Context(), remote+"/payload.txt", filepath.Join(local, "downloads")+"/"),
+				"a Download to a destination ending in a separator succeeded")
+			assert.NoFileExists(t, filepath.Join(local, "downloads"), "a refused Download created something at the destination")
+		},
 	}
 }
 

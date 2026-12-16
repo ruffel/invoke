@@ -52,6 +52,11 @@ type PathFS interface {
 
 	// Contains reports whether path is root itself or lies under it.
 	Contains(root, path string) bool
+
+	// EndsInSeparator reports whether path ends in a separator, as a name
+	// for the directory to put something in does, rather than a name for
+	// the thing itself. The root, which is nothing but one, does not.
+	EndsInSeparator(path string) bool
 }
 
 // MetaFS reads and writes file metadata.
@@ -116,6 +121,14 @@ func Copy(ctx context.Context, src FS, srcPath string, dst FS, dstPath string, c
 	// root behind.
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+
+	// "Into this directory" and "as this name" are different transfers,
+	// and taking the one for the other puts the caller's data somewhere
+	// they did not ask for. The docker provider refuses it too.
+	if dst.EndsInSeparator(dstPath) {
+		return fmt.Errorf("destination %q must not end in a separator: "+
+			"name the destination itself, not the directory to place it in", dstPath)
 	}
 
 	e := endpoints{src: src, dst: dst}

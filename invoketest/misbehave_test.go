@@ -88,6 +88,7 @@ type defects struct {
 	destroySamePath          bool // truncate the source when a transfer's two paths are identical
 	preserveLinkedSource     bool // send a source that is a link as the link, not what it leads to
 	alwaysSkipSpecial        bool // force WithSkipSpecial regardless of options
+	acceptTrailingSeparator  bool // take a destination ending in a separator as the name before it
 	pruneTreeUpload          bool // silently omit one file from a tree upload
 	replayStaleProgress      bool // re-deliver a finished file's progress after another file's began
 	zeroProgressTotals       bool // report Total as zero in progress callbacks
@@ -236,6 +237,8 @@ func (m *misbehaveEnv) LookPath(ctx context.Context, name string) (string, error
 }
 
 func (m *misbehaveEnv) Upload(ctx context.Context, localPath, remotePath string, opts ...invoke.TransferOption) error {
+	remotePath = m.trimDestination(remotePath)
+
 	// The transferSurvivesClose defect is every provider's old behaviour:
 	// the transfer watched only the caller's context, so closing the
 	// environment under it changed nothing.
@@ -319,6 +322,8 @@ func forceDirModes(root string, mode fs.FileMode) {
 }
 
 func (m *misbehaveEnv) Download(ctx context.Context, remotePath, localPath string, opts ...invoke.TransferOption) error {
+	localPath = m.trimDestination(localPath)
+
 	if m.d.replaceTrees {
 		_ = os.RemoveAll(localPath)
 	}
@@ -614,6 +619,17 @@ func (m *misbehaveEnv) sendLinkedSourceAsLink(localPath, remotePath string) (boo
 	_ = os.MkdirAll(filepath.Dir(remotePath), 0o755)
 
 	return true, os.Symlink(target, remotePath)
+}
+
+// trimDestination is the acceptTrailingSeparator defect, the engine's old
+// behaviour: a destination ending in a separator taken as the name before
+// it, so the transfer lands as that name rather than being refused.
+func (m *misbehaveEnv) trimDestination(p string) string {
+	if !m.d.acceptTrailingSeparator || len(p) < 2 {
+		return p
+	}
+
+	return strings.TrimRight(p, "/")
 }
 
 // stripNotExist is the plainMissingSource defect, docker's old behaviour:
@@ -1046,6 +1062,7 @@ func defectCatalog() []defectCase {
 		{name: "follow lies on escape", contract: "transfer/follow-rejects-escapes", defects: defects{followLies: true}},
 		{name: "follow lies on content", contract: "transfer/symlink-follow-copies-content", defects: defects{followLies: true}},
 		{name: "forced special skip", contract: "transfer/special-files-error-by-default", defects: defects{alwaysSkipSpecial: true}},
+		{name: "trailing separator accepted", contract: "transfer/destination-ending-in-separator-is-refused", defects: defects{acceptTrailingSeparator: true}},
 		{name: "zeroed progress totals", contract: "transfer/progress-reports-totals", defects: defects{zeroProgressTotals: true}},
 		{name: "follow lies on download", contract: "transfer/download-symlink-follow-copies-content", defects: defects{followLies: true}},
 		{name: "follow lies on a download escape", contract: "transfer/download-follow-rejects-escapes", defects: defects{followLies: true}},
