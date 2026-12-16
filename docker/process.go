@@ -96,7 +96,7 @@ func (e *Environment) Start(ctx context.Context, cmd invoke.Command, stdio invok
 
 	attach, err := e.client.ExecAttach(ctx, execID, client.ExecAttachOptions{TTY: stdio.TTY != nil})
 	if err != nil {
-		return nil, classifyStart(err)
+		return nil, classifyAttach(err)
 	}
 
 	p := &process{
@@ -521,8 +521,13 @@ func (p *process) outcome(duration time.Duration) (invoke.Result, error) {
 		return invoke.Result{ExitCode: -1, Duration: duration}, fmt.Errorf("docker: wait: %w", ctxErr)
 	}
 
+	// Deliberately not a TransportError, though the transport is what
+	// failed: that is the family a retry acts on, and this command was
+	// started. Whatever it did, running it again would do twice.
 	if inspectErr != nil {
-		return invoke.Result{ExitCode: -1, Duration: duration}, inspectErr
+		return invoke.Result{ExitCode: -1, Duration: duration},
+			fmt.Errorf("docker: wait: the daemon did not report an exit status, "+
+				"so the command may or may not have run to completion: %w", inspectErr)
 	}
 
 	// A kill matching a signal sent from here, which nobody here has
@@ -593,13 +598,17 @@ func (p *process) inspect() (client.ExecInspectResult, error) {
 // daemon still calls the command running. An inspect answered inside
 // that window carries exit code zero, so trusting one mistakes an
 // unfinished command for a successful one.
+//
+// A failure is returned unclassified, because what it means is the
+// caller's to say: a probe of this package's own can be repeated, and a
+// command of the caller's cannot.
 func (e *Environment) settleInspect(ctx context.Context, execID string) (client.ExecInspectResult, error) {
 	const settleInterval = 5 * time.Millisecond
 
 	for {
 		inspect, err := e.client.ExecInspect(ctx, execID, client.ExecInspectOptions{})
 		if err != nil {
-			return client.ExecInspectResult{}, &invoke.TransportError{Op: "inspect", Err: err}
+			return client.ExecInspectResult{}, fmt.Errorf("inspecting the command: %w", err)
 		}
 
 		if !inspect.Running {
@@ -611,10 +620,7 @@ func (e *Environment) settleInspect(ctx context.Context, execID string) (client.
 			// Report the wait as unresolved rather than inventing a
 			// status: an exit code of zero beside an error is how a
 			// failure gets mistaken for success.
-			return client.ExecInspectResult{}, &invoke.TransportError{
-				Op:  "inspect",
-				Err: errors.New("the daemon still reports the command running after its output ended"),
-			}
+			return client.ExecInspectResult{}, errors.New("the daemon still reports the command running after its output ended")
 		case <-time.After(settleInterval):
 		}
 	}
@@ -694,17 +700,44 @@ func (e *Environment) runRaw(ctx context.Context, argv []string) (string, int, e
 
 	inspect, err := e.settleInspect(settleCtx, resp.ID)
 	if err != nil {
-		return stdout.String(), -1, err
+		return stdout.String(), -1, &invoke.TransportError{Op: "inspect", Err: err}
 	}
 
 	return stdout.String(), inspect.ExitCode, nil
 }
 
-// classifyStart folds a daemon rejection into the package taxonomy. The
-// daemon reports both a missing executable and an unusable working
-// directory as opaque runtime failures, so they are recognized by what
-// they say.
+// classifyStart folds a failure to create an exec into the package
+// taxonomy. Creating one runs nothing, so a failure the daemon did not
+// explain is the transport's, and safe to retry.
 func classifyStart(err error) error {
+	if refusal := startRefusal(err); refusal != nil {
+		return refusal
+	}
+
+	return &invoke.TransportError{Op: "start", Err: err}
+}
+
+// classifyAttach folds a failure to attach to an exec into the package
+// taxonomy.
+//
+// Attaching is the request that starts the command. When it fails without
+// the daemon saying why, the reply may be all that was lost, and the
+// command may be running. So it is never a TransportError, which a retry
+// would act on by running the command a second time.
+func classifyAttach(err error) error {
+	if refusal := startRefusal(err); refusal != nil {
+		return refusal
+	}
+
+	return fmt.Errorf("docker: start: the daemon did not confirm the command started, "+
+		"so it may or may not be running: %w", err)
+}
+
+// startRefusal returns the sentinel for a rejection the daemon explained,
+// or nil when it did not. The daemon reports both a missing executable and
+// an unusable working directory as opaque runtime failures, so they are
+// recognized by what they say.
+func startRefusal(err error) error {
 	msg := err.Error()
 
 	switch {
@@ -723,7 +756,7 @@ func classifyStart(err error) error {
 		return fmt.Errorf("docker: start: %w", invoke.ErrNotFound)
 
 	default:
-		return &invoke.TransportError{Op: "start", Err: err}
+		return nil
 	}
 }
 
