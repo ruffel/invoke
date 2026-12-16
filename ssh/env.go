@@ -287,8 +287,10 @@ func pickScratch(out string, code int, err error) (string, error) {
 // everyone can write is refused without the sticky bit, and one owned by
 // anybody but root or the login user is refused outright, its owner
 // being able to replace entries whatever the mode. A failure to tell
-// refuses the directory too. find, ls -n and id are POSIX, unlike test
-// -O; find's -prune keeps it to the directory itself.
+// refuses the directory too. Owner and mode come from ls -ldnL, whose
+// long format POSIX fixes and BusyBox shares, rather than find, whose
+// options differ between GNU, BSD and BusyBox, or test -O, which POSIX
+// lacks; -L judges a link by the directory it leads to.
 //
 // Writability is found by creating an entry, because a directory can be
 // marked writable on a filesystem mounted read-only. The entry is a
@@ -303,10 +305,9 @@ func scratchProbeScript(name string) string {
 		`for d in "${TMPDIR:-}" /tmp /var/tmp /dev/shm /run "${HOME:-}"; do ` +
 		`case "$d" in /*) ;; *) continue ;; esac; ` +
 		`[ -d "$d" ] || continue; ` +
-		`o=$(ls -ldnL "$d" | awk '{ print $3 }') || continue; ` +
-		`[ "$o" = 0 ] || [ "$o" = "$u" ] || continue; ` +
-		`s=$(find -H "$d" -prune \( -perm -0002 -o -perm -0020 \) ! -perm -1000 -print) || continue; ` +
-		`[ -z "$s" ] || continue; ` +
+		`m=$(ls -ldnL "$d" 2>/dev/null) || continue; set -f; set -- $m; set +f; ` +
+		`[ "${3:-}" = 0 ] || [ "${3:-}" = "$u" ] || continue; ` +
+		`case "${1:-}" in ?????w*|????????w*) case "$1" in ?????????[tT]*) ;; *) continue ;; esac ;; esac; ` +
 		`if mkdir ` + entry + ` 2>/dev/null; then rmdir ` + entry + `; printf '%s\n' "$d"; exit 0; fi; ` +
 		`done; exit 1`
 }
