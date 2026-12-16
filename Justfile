@@ -136,6 +136,11 @@ vulncheck:
     go run "golang.org/x/vuln/cmd/govulncheck@$(cat .govulncheck-version)" ./...
     cd docker && go run "golang.org/x/vuln/cmd/govulncheck@$(cat ../.govulncheck-version)" ./...
 
+# Fuzz a download's archive handling for TIME (e.g. 2m). The seed inputs
+# run with every `test`; this explores beyond them, as CI does nightly.
+fuzz TIME="1m":
+    cd docker && go test -run='^$' -fuzz='^FuzzDownloadStaysInside$' -fuzztime={{TIME}} .
+
 # Fail if either module's go.mod/go.sum needs tidying.
 tidy-check:
     go mod tidy -diff
