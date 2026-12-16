@@ -428,6 +428,39 @@ func TestExitStatusReservedByTheGuardStaysAnExitElsewhere(t *testing.T) {
 	assert.Equal(t, 93, result.ExitCode)
 }
 
+// TestFileEnvRouteKeepsACommandsOwnExit93 checks a command that ran and
+// exited 93 on the file route reports that exit, and is not mistaken for
+// the delivery guard, which exits 93 too.
+//
+// The guard's exit means the command never ran, which is a TransportError
+// and retried. Read into a command that did run, a retry runs it again.
+func TestFileEnvRouteKeepsACommandsOwnExit93(t *testing.T) {
+	t.Parallel()
+
+	srv := startTestServer(t, withRefusedEnv())
+	env := dialServer(t, srv)
+
+	marker := filepath.Join(t.TempDir(), "ran")
+
+	cmd := invoke.New("sh", "-c", `touch "$1"; exit 93`, "sh", marker)
+	cmd.Env = []string{"TOKEN=delivered"}
+
+	_, result, err := runOutput(t, env, cmd)
+
+	var transportErr *invoke.TransportError
+
+	require.NotErrorAs(t, err, &transportErr, "a command that ran must not be retryable")
+
+	var exitErr *invoke.ExitError
+
+	require.ErrorAs(t, err, &exitErr, "the command ran and exited 93, which is its own outcome")
+	assert.Equal(t, 93, exitErr.Code)
+	assert.Equal(t, 93, result.ExitCode)
+
+	_, statErr := os.Stat(marker)
+	assert.NoError(t, statErr, "the command was to have run")
+}
+
 // TestFileEnvIsRemovedWhenTheCommandCannotStart pins the orphan half:
 // a delivery file written for a command whose exec the server then
 // refuses must not outlive the failure.
