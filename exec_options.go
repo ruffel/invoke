@@ -46,6 +46,10 @@ type BackoffFunc func(attempt int) time.Duration
 // only retryable error family. backoff sets the delay between attempts and
 // may be nil for no delay. attempts below 1 is a validation error at call
 // time, never a silent no-op.
+//
+// Every attempt runs on the same [Environment], which is not reconnected:
+// over ssh, whose Environment is a single connection, a retry cannot get
+// past that connection being lost.
 func WithRetry(attempts int, backoff BackoffFunc) Option {
 	return func(c *execConfig) {
 		c.attempts = attempts

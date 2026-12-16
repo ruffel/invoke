@@ -110,14 +110,15 @@ type Config struct {
 	// A hop carrying a Jump of its own extends the chain, which is dialed
 	// from the hop this process can reach inwards to the target.
 	//
-	// Prefer [WithJumpHost] to setting this by hand. A hop assembled as a
-	// struct cannot express known_hosts verification, whose fields are
-	// unexported — but options are ordinary functions and can be applied
-	// to one directly:
+	// [WithJumpHost] sets this, and appends to a chain already there. A
+	// Config built by hand sets it directly, host-key policy included:
 	//
-	//	cfg.Jump = &ssh.Config{Host: "203.0.113.11"}
-	//	ssh.WithUser("jump")(cfg.Jump)
-	//	ssh.WithKnownHosts(path)(cfg.Jump)
+	//	cfg.Jump = &ssh.Config{
+	//		Host:           "203.0.113.11",
+	//		User:           "jump",
+	//		PrivateKeyPath: keyPath,
+	//		KnownHostsPath: knownHosts,
+	//	}
 	Jump *Config
 }
 

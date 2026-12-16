@@ -72,12 +72,17 @@ func (e *ExitError) Error() string {
 	return fmt.Sprintf("process exited with code %d", e.Code)
 }
 
-// TransportError reports that the transport to the target failed before or
-// while the command ran: a lost connection, an unreachable daemon, a broken
-// session.
+// TransportError reports that the transport to the target failed, leaving
+// the operation safe to repeat: a connection lost, a daemon unreachable or
+// a session broken before the command started, or during a file transfer.
 //
 // It is the only retryable family in the taxonomy: the failure is
 // environmental, not a verdict about the command.
+//
+// So a provider returns one for a command only when the command did not
+// start. Once it may have, a transport that fails says nothing about what
+// the command did, and the failure is an ordinary error, which is never
+// retried.
 //
 // It is not a wrapper for one. Because it unwraps, a TransportError
 // carrying an [ExitError] or one of the sentinels above belongs to both
