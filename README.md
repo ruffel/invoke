@@ -149,8 +149,8 @@ out, err := invoke.Text(ctx, env, cmd)
 
 `Env` is added over the target's own environment, and a `PATH` there is
 the one a bare `Path` is looked up in. A `Dir` that does not exist fails
-with `ErrInvalidWorkdir` before anything runs (on Docker, as exit status
-127; see [Caveats](#caveats)).
+with `ErrInvalidWorkdir` before the command runs. A container without a
+shell reports exit status 127 instead; see [Caveats](#caveats).
 
 ### Stream output as it arrives
 
@@ -205,7 +205,10 @@ policy keeps it, or with `invoke.WithSudoPreserveEnv()` where permitted.
 ### Stop a command
 
 The context owns the process: cancel it, or let it time out, and the
-command is stopped and the error matches the context's.
+command is stopped and the error matches the context's. The exception is
+a container with no shell, or nowhere its user can write: nothing can
+stop a command there, so it is abandoned and runs on until it ends; see
+[Caveats](#caveats).
 
 ```go
 ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
@@ -213,7 +216,7 @@ defer cancel()
 
 _, err := invoke.Run(ctx, env, invoke.New("./migrate"), invoke.IO{})
 if errors.Is(err, context.DeadlineExceeded) {
-	// it ran out of time and was stopped
+	// it ran out of time
 }
 ```
 
