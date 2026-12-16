@@ -47,13 +47,20 @@ type Environment interface {
 	// A remotePath ending in a separator is refused. It names a directory
 	// to put the source in rather than the destination itself, and those
 	// are different transfers; name the destination.
+	//
+	// A relative remotePath resolves against the target's own working
+	// directory, as a command's relative paths do, so where it lands
+	// depends on the target: the process's working directory locally, the
+	// login directory over SSH, the container's working directory in a
+	// container, and / in the fake. Name an absolute path for a transfer
+	// that must land in the same place everywhere.
 	Upload(ctx context.Context, localPath, remotePath string, opts ...TransferOption) error
 
 	// Download copies a file or directory tree from the target to the
 	// local filesystem, with the same atomicity and parent-creation
 	// semantics as Upload. A remotePath that is a symbolic link is
 	// followed, and a localPath ending in a separator is refused, in the
-	// same way.
+	// same way. A relative remotePath resolves as it does for Upload.
 	Download(ctx context.Context, remotePath, localPath string, opts ...TransferOption) error
 
 	// OS reports the target's operating system.

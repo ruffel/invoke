@@ -83,7 +83,7 @@ func (e *Environment) upload(ctx context.Context, localPath, remotePath string, 
 		return fmt.Errorf("docker: upload: container has no shell to stage the transfer: %w", invoke.ErrNotSupported)
 	}
 
-	dst, err := normalizeRemote(remotePath)
+	dst, err := normalizeRemote(remotePath, e.workdir)
 	if err != nil {
 		return fmt.Errorf("docker: upload: %w", err)
 	}
@@ -127,7 +127,7 @@ func (e *Environment) upload(ctx context.Context, localPath, remotePath string, 
 func (e *Environment) download(ctx context.Context, remotePath, localPath string, opts ...invoke.TransferOption) error {
 	cfg := invoke.NewTransferConfig(opts...)
 
-	src, err := normalizeRemote(remotePath)
+	src, err := normalizeRemote(remotePath, e.workdir)
 	if err != nil {
 		return fmt.Errorf("docker: download: %w", err)
 	}
@@ -260,18 +260,20 @@ func (e *Environment) receiveArchive(ctx context.Context, src, dst string, cfg i
 		linkSettler(filepath.Join(dst, path.Base(src)), src, cfg))
 }
 
-// normalizeRemote renders a container path in a single form.
+// normalizeRemote renders a container path in a single form: absolute
+// and clean.
+//
+// A relative path resolves against workdir, the container's working
+// directory, where a command started without a directory of its own
+// runs; the other providers resolve one against theirs in the same way.
+// An empty workdir is the daemon's default, /.
 //
 // A trailing separator makes a destination ambiguous — "into this
 // directory" or "as this name" — so it is rejected rather than guessed
 // at, which is how a transfer ends up somewhere the caller did not mean.
-func normalizeRemote(p string) (string, error) {
+func normalizeRemote(p, workdir string) (string, error) {
 	if strings.TrimSpace(p) == "" {
 		return "", errors.New("remote path is empty")
-	}
-
-	if !path.IsAbs(p) {
-		return "", fmt.Errorf("remote path %q must be absolute", p)
 	}
 
 	if len(p) > 1 && strings.HasSuffix(p, "/") {
@@ -279,7 +281,14 @@ func normalizeRemote(p string) (string, error) {
 			"name the destination itself, not the directory to place it in", p)
 	}
 
-	return path.Clean(p), nil
+	if path.IsAbs(p) {
+		return path.Clean(p), nil
+	}
+
+	// Joining under / keeps the result absolute even if the configured
+	// directory is not, which the daemon does not allow but costs nothing
+	// to survive.
+	return path.Join("/", workdir, p), nil
 }
 
 // makeRemoteDir creates a directory and its parents in the container.

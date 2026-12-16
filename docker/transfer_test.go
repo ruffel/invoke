@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/moby/moby/api/types/container"
 	"github.com/ruffel/invoke"
 	"github.com/ruffel/invoke/docker"
 	"github.com/stretchr/testify/assert"
@@ -148,19 +149,37 @@ func TestProgressPathsAreRelativeToTheRoot(t *testing.T) {
 		"a nested file must report a path relative to the transfer root; seen: %v", seen)
 }
 
-// TestUploadRefusesRelativeRemotePath checks a container path that is not
-// absolute is refused, rather than resolved against a working directory
-// the caller never chose.
-func TestUploadRefusesRelativeRemotePath(t *testing.T) {
+// TestRelativeRemotePathResolvesAgainstTheWorkingDirectory checks a
+// relative container path lands under the container's working directory,
+// as the other providers resolve one against theirs, and that the same
+// relative path downloads it again.
+func TestRelativeRemotePathResolvesAgainstTheWorkingDirectory(t *testing.T) {
 	t.Parallel()
 
-	env := dialContainer(t)
+	id := startContainerFrom(t, &container.Config{WorkingDir: "/srv/app"}, &container.HostConfig{})
+
+	env, err := docker.New(t.Context(), id)
+	require.NoError(t, err, "docker.New")
+
+	t.Cleanup(func() { _ = env.Close() })
 
 	src := filepath.Join(t.TempDir(), "file.txt")
 	require.NoError(t, os.WriteFile(src, []byte("payload"), 0o600))
 
-	err := env.Upload(t.Context(), src, "relative/path.txt")
-	assert.ErrorContains(t, err, "absolute", "a relative container path must be refused")
+	require.NoError(t, env.Upload(t.Context(), src, "./nested/path.txt"),
+		"a relative container path must be accepted")
+
+	out, err := runInContainer(t, env, "cat", "/srv/app/nested/path.txt")
+	require.NoError(t, err, "the upload must land under the working directory")
+	assert.Equal(t, "payload", out)
+
+	back := filepath.Join(t.TempDir(), "back.txt")
+	require.NoError(t, env.Download(t.Context(), "nested/path.txt", back),
+		"the same relative path must download what was uploaded")
+
+	got, err := os.ReadFile(back)
+	require.NoError(t, err)
+	assert.Equal(t, "payload", string(got))
 }
 
 // runInContainer runs a command in the container and returns its stdout.
