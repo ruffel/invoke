@@ -79,6 +79,12 @@ func (f sftpFS) Contains(root, p string) bool {
 	return transfer.ContainsPath(root, p, "/")
 }
 
+// EndsInSeparator reports whether p ends in a separator and is not the
+// root.
+func (f sftpFS) EndsInSeparator(p string) bool {
+	return strings.HasSuffix(p, "/") && path.Clean(p) != p
+}
+
 // CopyConcurrency prefers overlapping per-file round-trip chains: every
 // file in a tree pays a serialized run of metadata round trips — open,
 // chmod, write, fsync, close, rename — and between two files the server

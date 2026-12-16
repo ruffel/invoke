@@ -33,6 +33,12 @@ func (f vfsFS) Contains(root, p string) bool {
 	return transfer.ContainsPath(root, p, "/")
 }
 
+// EndsInSeparator reports whether p ends in a separator and is not the
+// root.
+func (f vfsFS) EndsInSeparator(p string) bool {
+	return strings.HasSuffix(p, "/") && path.Clean(p) != p
+}
+
 // Paths are resolved the way the host resolves them. The VFS keys each
 // entry by its literal path, but a link standing in a parent component is
 // a directory to everyone who walks through it: an operation on an entry

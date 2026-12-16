@@ -43,12 +43,17 @@ type Environment interface {
 	// A localPath that is a symbolic link is followed, whatever the
 	// symlink policy: what it leads to is copied, under remotePath. The
 	// policy is about links inside a tree.
+	//
+	// A remotePath ending in a separator is refused. It names a directory
+	// to put the source in rather than the destination itself, and those
+	// are different transfers; name the destination.
 	Upload(ctx context.Context, localPath, remotePath string, opts ...TransferOption) error
 
 	// Download copies a file or directory tree from the target to the
 	// local filesystem, with the same atomicity and parent-creation
-	// semantics as Upload, and a remotePath that is a symbolic link is
-	// followed in the same way.
+	// semantics as Upload. A remotePath that is a symbolic link is
+	// followed, and a localPath ending in a separator is refused, in the
+	// same way.
 	Download(ctx context.Context, remotePath, localPath string, opts ...TransferOption) error
 
 	// OS reports the target's operating system.
