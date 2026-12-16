@@ -28,10 +28,19 @@ func NewSink(w io.Writer) *Sink {
 
 // Write delivers b while the writer is still taking output. It never
 // fails: a writer that does is remembered, and the rest is discarded.
+//
+// A writer that takes less than it was given without saying why has
+// failed too, as io.Copy reads it: output went missing, and the outcome
+// has to say so.
 func (s *Sink) Write(b []byte) (int, error) {
 	if s.w != nil && s.err == nil {
-		if _, err := s.w.Write(b); err != nil {
+		n, err := s.w.Write(b)
+
+		switch {
+		case err != nil:
 			s.err = err
+		case n < len(b):
+			s.err = io.ErrShortWrite
 		}
 	}
 

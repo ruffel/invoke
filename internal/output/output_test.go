@@ -3,6 +3,7 @@ package output_test
 import (
 	"bytes"
 	"errors"
+	"io"
 	"testing"
 
 	"github.com/ruffel/invoke/internal/output"
@@ -42,6 +43,25 @@ func TestSinkDrainsPastAFailingWriter(t *testing.T) {
 	assert.Equal(t, "first ", w.taken.String(), "output stops reaching the writer at its first failure")
 	assert.Equal(t, 2, w.calls, "a writer that failed is not asked again")
 	require.ErrorIs(t, sink.Err(), errRefused, "the failure is kept for the outcome")
+}
+
+// shortWriter takes one byte fewer than it is given, and says nothing.
+type shortWriter struct{}
+
+func (shortWriter) Write(p []byte) (int, error) { return max(len(p)-1, 0), nil }
+
+// TestSinkReadsAShortWriteAsAFailure checks a writer that drops part of its
+// output without an error is remembered as having failed, as io.Copy would
+// report it: the output did not all arrive.
+func TestSinkReadsAShortWriteAsAFailure(t *testing.T) {
+	t.Parallel()
+
+	sink := output.NewSink(shortWriter{})
+
+	n, err := sink.Write([]byte("lost a byte"))
+	require.NoError(t, err, "a Sink never fails the copy delivering to it")
+	assert.Equal(t, 11, n)
+	require.ErrorIs(t, sink.Err(), io.ErrShortWrite)
 }
 
 func TestNilWriterDiscards(t *testing.T) {

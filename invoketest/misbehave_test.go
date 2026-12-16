@@ -101,6 +101,8 @@ type defects struct {
 	// TTY defects.
 	claimTTY bool // advertise the TTY capability while allocating nothing
 	stripTTY bool // report no TTY support, then discard IO.TTY instead of refusing it
+
+	swallowTTYWriteFailure bool // under a TTY, hide a writer's failure, as the local provider once did
 }
 
 // misbehaveEnv wraps a real Environment and applies the configured
@@ -770,7 +772,29 @@ func (m *misbehaveEnv) mutateStdio(stdio invoke.IO) invoke.IO {
 		stdio.TTY = nil
 	}
 
+	return m.hideTTYWriteFailure(stdio)
+}
+
+// hideTTYWriteFailure is the swallowTTYWriteFailure defect, the local
+// provider's old behaviour: under a terminal, a writer that failed went
+// unreported, and a command that exited 0 read as a plain success.
+func (m *misbehaveEnv) hideTTYWriteFailure(stdio invoke.IO) invoke.IO {
+	if m.d.swallowTTYWriteFailure && stdio.TTY != nil && stdio.Stdout != nil {
+		stdio.Stdout = forgivingWriter{w: stdio.Stdout}
+	}
+
 	return stdio
+}
+
+// forgivingWriter passes writes on and reports every one as taken.
+type forgivingWriter struct {
+	w io.Writer
+}
+
+func (f forgivingWriter) Write(p []byte) (int, error) {
+	_, _ = f.w.Write(p)
+
+	return len(p), nil
 }
 
 // misbehaveProcess applies process-level defects. It guards its own
@@ -1099,6 +1123,7 @@ func defectCatalog() []defectCase {
 		{name: "pretend TTY", contract: "tty/allocates-terminal", defects: defects{claimTTY: true}},
 		{name: "TTY that keeps stderr apart", contract: "tty/stderr-merges-into-stdout", defects: defects{claimTTY: true}},
 		{name: "silently stripped TTY", contract: "tty/unsupported-errors", defects: defects{stripTTY: true}},
+		{name: "TTY writer failure hidden", contract: "tty/failed-writer-keeps-outcome", defects: defects{swallowTTYWriteFailure: true}},
 	}
 }
 
