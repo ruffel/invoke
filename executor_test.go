@@ -317,6 +317,49 @@ func TestOutputDoesNotAccumulateAcrossRetries(t *testing.T) {
 	assert.Equal(t, "clean-attempt-2", string(stdout), "Output must return only the successful attempt's output")
 }
 
+// TestCaptureLeavesTheCallersOptionsAlone checks Output and Text write
+// nothing into the slice their options came from.
+//
+// They add an option of their own, and a slice with spare capacity has
+// room for it in place. Calls sharing that slice would then share the
+// option too, and with it the buffer it captures into: one command's
+// output returned as another's, with no error. Looking at the spare
+// element finds that every time, where racing two calls finds it sometimes.
+func TestCaptureLeavesTheCallersOptionsAlone(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		call func(ctx context.Context, exec *invoke.Executor, opts []invoke.Option) error
+	}{
+		{name: "Output", call: func(ctx context.Context, exec *invoke.Executor, opts []invoke.Option) error {
+			_, err := exec.Output(ctx, invoke.New("x"), opts...)
+
+			return err
+		}},
+		{name: "Text", call: func(ctx context.Context, exec *invoke.Executor, opts []invoke.Option) error {
+			_, err := exec.Text(ctx, invoke.New("x"), opts...)
+
+			return err
+		}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			// One option passed, with room behind it for another.
+			backing := make([]invoke.Option, 2)
+			backing[0] = invoke.WithRetry(1, nil)
+
+			exec := invoke.NewExecutor(&scriptEnv{outcome: []scriptOutcome{{}}})
+			require.NoError(t, tt.call(t.Context(), exec, backing[:1]))
+
+			assert.Nil(t, backing[1], "the call wrote its own option into the caller's slice")
+		})
+	}
+}
+
 func TestBackoffIsCancelable(t *testing.T) {
 	t.Parallel()
 
