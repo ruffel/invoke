@@ -49,7 +49,8 @@
 //   - sh -c, running the script through this same interpreter
 //   - echo (no flags) and printf (%s and %% conversions, the common
 //     backslash escapes)
-//   - cat, reading standard input; file arguments are ignored
+//   - cat, reading its file operands in order, and standard input for -
+//     or for none; flags are refused
 //   - test, with the one-argument form, an optional leading !, and the
 //     unary -e, -d, -f, -L, -n, -z, and -t; test and cd do not follow
 //     symbolic links
