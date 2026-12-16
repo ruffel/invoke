@@ -13,6 +13,12 @@
 // [WithJumpHost] routes a connection through an intermediate host, each
 // hop is verified and authenticated on its own terms.
 //
+// File transfers run over SFTP. An upload delivers every file by renaming
+// it over its destination, which needs the server's
+// posix-rename@openssh.com extension: the standard SFTP rename refuses to
+// replace a file. OpenSSH has it. A server without it fails the upload,
+// wrapping [invoke.ErrNotSupported], rather than overwrite non-atomically.
+//
 // Configuration comes from the options passed here and nowhere else. This
 // package does not read ssh_config, so aliases, ProxyJump directives, and
 // identity files recorded there have no effect on a connection made with

@@ -285,6 +285,13 @@ through Docker's own client library, which goes no lower than API version
 1.40 — the version 19.03 introduced. An older daemon is refused when the
 environment is created.
 
+**SSH uploads need OpenSSH's atomic rename.** Every file lands by rename
+over its destination, and the standard SFTP rename refuses to replace a
+file, so uploads use the `posix-rename@openssh.com` extension. OpenSSH's
+SFTP server has it. One without it fails an upload with `ErrNotSupported`
+naming the extension, rather than overwrite in a way that could leave no
+file behind. Downloads rename on the local side and are unaffected.
+
 **A command can outlive its own exit.** Something it left running may still
 hold its output open, so `Wait` gives up after a grace period rather than
 blocking forever. `local.WithTerminationGrace` sets how long that is; the

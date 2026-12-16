@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/pkg/sftp"
+	"github.com/ruffel/invoke"
 	"github.com/ruffel/invoke/internal/transfer"
 )
 
@@ -168,11 +169,28 @@ func (f sftpFS) CreateExclusive(p string) (transfer.WriteFile, error) {
 	return sftpWriteFile{File: file}, nil
 }
 
+// posixRenameExtension is the SFTP extension atomic delivery needs.
+const posixRenameExtension = "posix-rename@openssh.com"
+
 // Rename moves oldPath over newPath atomically via the
 // posix-rename@openssh.com extension; the standard SFTP rename refuses to
 // replace an existing file, which would break atomic overwrite delivery.
+//
+// A server without the extension is reported, wrapping
+// invoke.ErrNotSupported, rather than worked around. Removing the
+// destination and then renaming would be the only way round it, and a
+// transfer that failed between the two would leave no file where one had
+// been, which is what delivering by rename exists to prevent.
 func (f sftpFS) Rename(oldPath, newPath string) error {
-	return f.client.PosixRename(oldPath, newPath)
+	err := f.client.PosixRename(oldPath, newPath)
+
+	var status *sftp.StatusError
+	if errors.As(err, &status) && status.FxCode() == sftp.ErrSSHFxOpUnsupported {
+		return fmt.Errorf("the SFTP server does not support %s, which atomic delivery requires: %w",
+			posixRenameExtension, invoke.ErrNotSupported)
+	}
+
+	return err
 }
 
 // Remove deletes one remote entry.

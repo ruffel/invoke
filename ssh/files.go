@@ -39,7 +39,9 @@ const idleChecks = 4
 // Upload copies a local file or directory tree to the remote host over
 // SFTP, with the transfer semantics shared by every provider: atomic
 // temp-and-rename delivery, mode preservation, and the configured symlink
-// and special-file policy.
+// and special-file policy. The rename needs the server's
+// posix-rename@openssh.com extension; a server without it fails the
+// transfer wrapping [invoke.ErrNotSupported].
 func (e *Environment) Upload(ctx context.Context, localPath, remotePath string, opts ...invoke.TransferOption) error {
 	return e.transfer(ctx, "upload", func(ctx context.Context, remote transfer.FS) error {
 		return transfer.Copy(ctx, transfer.HostFS{}, localPath, remote, remotePath, invoke.NewTransferConfig(opts...))
@@ -47,7 +49,8 @@ func (e *Environment) Upload(ctx context.Context, localPath, remotePath string, 
 }
 
 // Download copies a remote file or directory tree to the local filesystem
-// over SFTP, with the same semantics as Upload.
+// over SFTP, with the same semantics as Upload. Its renames happen on the
+// local side, so it does not need the server's rename extension.
 func (e *Environment) Download(ctx context.Context, remotePath, localPath string, opts ...invoke.TransferOption) error {
 	return e.transfer(ctx, "download", func(ctx context.Context, remote transfer.FS) error {
 		return transfer.Copy(ctx, remote, remotePath, transfer.HostFS{}, localPath, invoke.NewTransferConfig(opts...))
