@@ -348,13 +348,14 @@ func TestCaptureLeavesTheCallersOptionsAlone(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			opts := make([]invoke.Option, 1, 2)
-			opts[0] = invoke.WithRetry(1, nil)
+			// One option passed, with room behind it for another.
+			backing := make([]invoke.Option, 2)
+			backing[0] = invoke.WithRetry(1, nil)
 
 			exec := invoke.NewExecutor(&scriptEnv{outcome: []scriptOutcome{{}}})
-			require.NoError(t, tt.call(t.Context(), exec, opts))
+			require.NoError(t, tt.call(t.Context(), exec, backing[:1]))
 
-			assert.Nil(t, opts[:2][1], "the call wrote its own option into the caller's slice")
+			assert.Nil(t, backing[1], "the call wrote its own option into the caller's slice")
 		})
 	}
 }
