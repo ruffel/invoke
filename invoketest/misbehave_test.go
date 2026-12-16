@@ -88,6 +88,7 @@ type defects struct {
 	destroySamePath          bool // truncate the source when a transfer's two paths are identical
 	preserveLinkedSource     bool // send a source that is a link as the link, not what it leads to
 	alwaysSkipSpecial        bool // force WithSkipSpecial regardless of options
+	dropLookalikes           bool // lose a file named like a temporary link, as placing links once did
 	acceptTrailingSeparator  bool // take a destination ending in a separator as the name before it
 	pruneTreeUpload          bool // silently omit one file from a tree upload
 	replayStaleProgress      bool // re-deliver a finished file's progress after another file's began
@@ -334,6 +335,8 @@ func (m *misbehaveEnv) Download(ctx context.Context, remotePath, localPath strin
 	cfg := m.mutateTransferConfig(invoke.NewTransferConfig(opts...))
 
 	err := m.base.Download(ctx, remotePath, localPath, rebuildOpts(cfg)...)
+	m.removeLookalikes(localPath)
+
 	if err != nil && m.d.destroyDownloadOnFailure {
 		_ = os.WriteFile(localPath, []byte("CLOBBERED"), 0o600)
 	}
@@ -619,6 +622,23 @@ func (m *misbehaveEnv) sendLinkedSourceAsLink(localPath, remotePath string) (boo
 	_ = os.MkdirAll(filepath.Dir(remotePath), 0o755)
 
 	return true, os.Symlink(target, remotePath)
+}
+
+// removeLookalikes is the dropLookalikes defect: every file under root
+// named as a temporary link once was is removed, as placing links used to
+// remove whatever it found at that name.
+func (m *misbehaveEnv) removeLookalikes(root string) {
+	if !m.d.dropLookalikes {
+		return
+	}
+
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && strings.HasPrefix(d.Name(), ".invoke-link-") {
+			_ = os.Remove(p)
+		}
+
+		return nil
+	})
 }
 
 // trimDestination is the acceptTrailingSeparator defect, the engine's old
@@ -1062,6 +1082,7 @@ func defectCatalog() []defectCase {
 		{name: "follow lies on escape", contract: "transfer/follow-rejects-escapes", defects: defects{followLies: true}},
 		{name: "follow lies on content", contract: "transfer/symlink-follow-copies-content", defects: defects{followLies: true}},
 		{name: "forced special skip", contract: "transfer/special-files-error-by-default", defects: defects{alwaysSkipSpecial: true}},
+		{name: "lookalike names dropped", contract: "transfer/lookalike-names-survive", defects: defects{dropLookalikes: true}},
 		{name: "trailing separator accepted", contract: "transfer/destination-ending-in-separator-is-refused", defects: defects{acceptTrailingSeparator: true}},
 		{name: "zeroed progress totals", contract: "transfer/progress-reports-totals", defects: defects{zeroProgressTotals: true}},
 		{name: "follow lies on download", contract: "transfer/download-symlink-follow-copies-content", defects: defects{followLies: true}},
