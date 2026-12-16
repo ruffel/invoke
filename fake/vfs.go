@@ -1,6 +1,7 @@
 package fake
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"path"
@@ -102,13 +103,12 @@ func (v *vfs) writeFile(p string, content []byte, mode fs.FileMode) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 
-	parent, ok := v.nodes[path.Dir(p)]
-	if !ok || !parent.dir {
-		return fmt.Errorf("fake: parent of %q does not exist", p)
+	if err := v.parentIsDir("open", p); err != nil {
+		return err
 	}
 
 	if existing, exists := v.nodes[p]; exists && existing.dir {
-		return fmt.Errorf("fake: %q is a directory", p)
+		return &fs.PathError{Op: "open", Path: p, Err: errors.New("is a directory")}
 	}
 
 	v.nodes[p] = &vnode{content: append([]byte(nil), content...), mode: mode}

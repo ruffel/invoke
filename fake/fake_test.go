@@ -551,6 +551,152 @@ func TestFSViewFollowsALinkedParent(t *testing.T) {
 	require.NoError(t, fstest.TestFS(view, "srv/release-1/app", "srv/release-1/sub/deep"))
 }
 
+// TestWriteFileSeedsTheTarget checks a seeded file is the target's file to
+// everything that reads it, the FS view, the transfer engine and the
+// builtins, with the mode it was given, and that seeding records no call.
+func TestWriteFileSeedsTheTarget(t *testing.T) {
+	t.Parallel()
+
+	env := fake.New()
+
+	t.Cleanup(func() { _ = env.Close() })
+
+	data := []byte(`{"ok":true}`)
+	require.NoError(t, env.WriteFile("/srv/app/config.json", data, 0o640), "missing parents are created")
+
+	data[0] = 'X' // the store keeps its own copy
+
+	view := env.FS()
+
+	got, err := fs.ReadFile(view, "srv/app/config.json")
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"ok":true}`, string(got))
+
+	info, err := fs.Stat(view, "srv/app/config.json")
+	require.NoError(t, err)
+	assert.Equal(t, fs.FileMode(0o640), info.Mode(), "the mode given is the mode kept")
+
+	parent, err := fs.Stat(view, "srv/app")
+	require.NoError(t, err)
+	assert.Equal(t, fs.ModeDir|0o755, parent.Mode(), "a created parent is an ordinary directory")
+
+	local := filepath.Join(t.TempDir(), "config.json")
+	require.NoError(t, env.Download(t.Context(), "/srv/app/config.json", local))
+
+	downloaded, err := os.ReadFile(local)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"ok":true}`, string(downloaded), "a download must find the seeded file")
+
+	_, err = invoke.NewExecutor(env).Run(t.Context(), invoke.New("test", "-f", "/srv/app/config.json"), invoke.IO{})
+	require.NoError(t, err, "the builtins must find the seeded file")
+
+	// Replacing a file replaces its mode too: a fixture states the mode
+	// it wants.
+	require.NoError(t, env.WriteFile("/srv/app/config.json", []byte("v2"), 0o600))
+
+	got, err = fs.ReadFile(view, "srv/app/config.json")
+	require.NoError(t, err)
+	assert.Equal(t, "v2", string(got))
+
+	info, err = fs.Stat(view, "srv/app/config.json")
+	require.NoError(t, err)
+	assert.Equal(t, fs.FileMode(0o600), info.Mode())
+
+	// A relative path is resolved against the root, as Upload's is.
+	require.NoError(t, env.WriteFile("etc/motd", []byte("hello"), 0o644))
+
+	got, err = fs.ReadFile(view, "etc/motd")
+	require.NoError(t, err)
+	assert.Equal(t, "hello", string(got))
+
+	calls := env.Calls()
+	require.Len(t, calls, 1, "seeding is not a command: only the test -f is recorded")
+	assert.Equal(t, "test", calls[0].Path)
+}
+
+// TestWriteFileRefusesWhatTheFilesystemWould checks the failures carry
+// the filesystem's own error forms: a directory is not overwritten, a
+// file is not walked through as a directory, and a link that leads
+// nowhere is not written through.
+func TestWriteFileRefusesWhatTheFilesystemWould(t *testing.T) {
+	t.Parallel()
+
+	env := fake.New()
+
+	t.Cleanup(func() { _ = env.Close() })
+
+	require.NoError(t, env.WriteFile("/srv/file", nil, 0o644))
+	require.NoError(t, env.Symlink("/srv/missing", "/srv/dangling"))
+
+	for name, target := range map[string]string{
+		"a directory":         "/tmp",
+		"under a file":        "/srv/file/child",
+		"a link to no target": "/srv/dangling",
+	} {
+		err := env.WriteFile(target, []byte("x"), 0o644)
+
+		var pathErr *fs.PathError
+		assert.ErrorAs(t, err, &pathErr, "writing to %s", name)
+	}
+
+	assert.ErrorIs(t, env.WriteFile("/srv/dangling", nil, 0o644), fs.ErrNotExist,
+		"a dangling link leads to a file that does not exist")
+}
+
+// TestSeedingFollowsLinksAsTheHostDoes checks a seeded link is a link to
+// every reader, and that seeding walks through a linked parent and
+// writes through a link to a file, as os.WriteFile does on the host.
+func TestSeedingFollowsLinksAsTheHostDoes(t *testing.T) {
+	t.Parallel()
+
+	env := fake.New()
+
+	t.Cleanup(func() { _ = env.Close() })
+
+	require.NoError(t, env.WriteFile("/srv/release-1/app", []byte("v1"), 0o755))
+	require.NoError(t, env.Symlink("release-1", "/srv/current"))
+	require.NoError(t, env.Symlink("/srv/current/app", "/usr/local/bin/app"), "missing parents are created")
+
+	view := env.FS()
+
+	linkFS, ok := view.(fs.ReadLinkFS)
+	require.True(t, ok)
+
+	target, err := linkFS.ReadLink("srv/current")
+	require.NoError(t, err)
+	assert.Equal(t, "release-1", target, "the target is kept as written")
+
+	require.NoError(t, env.WriteFile("/srv/current/config", []byte("conf"), 0o644), "through a linked parent")
+
+	got, err := fs.ReadFile(view, "srv/release-1/config")
+	require.NoError(t, err)
+	assert.Equal(t, "conf", string(got))
+
+	require.NoError(t, env.WriteFile("/usr/local/bin/app", []byte("v2"), 0o755), "through a link to a file")
+
+	got, err = fs.ReadFile(view, "srv/release-1/app")
+	require.NoError(t, err)
+	assert.Equal(t, "v2", string(got), "the link's target is written")
+
+	info, err := linkFS.Lstat("usr/local/bin/app")
+	require.NoError(t, err)
+	assert.Equal(t, fs.ModeSymlink, info.Mode().Type(), "the link itself stays a link")
+
+	assert.ErrorIs(t, env.Symlink("elsewhere", "/srv/current"), fs.ErrExist, "nothing is replaced by a link")
+}
+
+// TestSeedingAfterCloseIsRefused checks seeding ends with the target, as
+// every other method does.
+func TestSeedingAfterCloseIsRefused(t *testing.T) {
+	t.Parallel()
+
+	env := fake.New()
+	require.NoError(t, env.Close())
+
+	require.ErrorIs(t, env.WriteFile("/tmp/f", nil, 0o644), invoke.ErrClosed)
+	require.ErrorIs(t, env.Symlink("f", "/tmp/l"), invoke.ErrClosed)
+}
+
 func TestUnknownCommandIsNotFound(t *testing.T) {
 	t.Parallel()
 
