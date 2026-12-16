@@ -3,6 +3,7 @@ package docker
 import (
 	"archive/tar"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -374,10 +375,11 @@ func extractSymlink(dst, linkTarget, target string) error {
 	}
 
 	// A link is created at a temporary name and moved into place, so an
-	// existing entry is replaced in one step rather than removed first.
-	tmp := filepath.Join(filepath.Dir(target), ".invoke-link-"+filepath.Base(target)+".tmp")
-
-	_ = os.Remove(tmp)
+	// existing entry is replaced in one step rather than removed first. The
+	// name is one no entry of the archive can share: one built from the
+	// target's was removed to clear the way, taking with it a file the
+	// archive carried under that name.
+	tmp := filepath.Join(filepath.Dir(target), ".invoke-link-"+rand.Text()+".tmp")
 
 	if err := os.Symlink(linkTarget, tmp); err != nil {
 		return err

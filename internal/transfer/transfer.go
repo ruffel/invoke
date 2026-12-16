@@ -569,10 +569,12 @@ func (e endpoints) followSymlink(ctx context.Context, src, dst, rel string, tctx
 
 // replaceWithSymlink atomically installs a symlink at dst via a temporary
 // name and rename.
+//
+// The temporary name is one nothing else can have. A name built from dst
+// was one a file of the caller's could carry too, and clearing the way for
+// the link removed that file, which was then reported as delivered.
 func (e endpoints) replaceWithSymlink(linkTarget, dst string) error {
-	tmp := e.dst.Join(e.dst.Dir(dst), ".invoke-link-"+e.dst.Base(dst)+".tmp")
-
-	_ = e.dst.Remove(tmp)
+	tmp := e.dst.Join(e.dst.Dir(dst), ".invoke-link-"+rand.Text()+".tmp")
 
 	if err := e.dst.Symlink(linkTarget, tmp); err != nil {
 		return err

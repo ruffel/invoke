@@ -63,6 +63,7 @@ func transferContracts() []TestCase {
 		transferSymlinksPreserve(),
 		linkedSourceIsFollowed(),
 		danglingLinkedSourceDoesNotExist(),
+		lookalikeNamesSurvive(),
 		transferSymlinkUnsupportedErrors(),
 		transferSymlinkFollowCopiesContent(),
 		transferFollowRejectsEscapes(),
@@ -730,6 +731,44 @@ func danglingLinkedSourceDoesNotExist() TestCase {
 				assert.ErrorIsf(t, err, fs.ErrNotExist, "downloading a link to nothing under %s", name)
 				assert.Equalf(t, "untouched", readHostFile(t, existing), "the Download destination changed under %s", name)
 			}
+		},
+	}
+}
+
+func lookalikeNamesSurvive() TestCase {
+	return TestCase{
+		Category: CategoryTransfer,
+		Name:     "lookalike-names-survive",
+		Description: "A tree's files arrive whatever they are called, in both directions, " +
+			"including names like the ones a transfer gives its own temporary entries",
+		Gate: func(caps invoke.Capabilities) (bool, string) {
+			return caps.SymlinkPreserve, "the tree carries a link, which needs symlink preservation"
+		},
+		Run: func(t T, env invoke.Environment) {
+			srcDir := t.TempDir()
+			writeHostFixture(t, srcDir, "real.txt", "real")
+			require.NoError(t, os.Symlink("real.txt", filepath.Join(srcDir, "link.txt")), "symlink")
+
+			// Named as a transfer once named the temporary link it put
+			// link.txt in place through, and removed whatever it found there.
+			writeHostFixture(t, srcDir, ".invoke-link-link.txt.tmp", "the caller's own")
+
+			remote := "/tmp/invoke-xfer-" + rand.Text()
+			defer cleanupTargetPath(t, env, remote)
+
+			require.NoError(t, env.Upload(t.Context(), srcDir, remote), "Upload")
+
+			local := filepath.Join(t.TempDir(), "downloaded")
+			require.NoError(t, env.Download(t.Context(), remote, local), "Download")
+
+			if content, err := os.ReadFile(filepath.Join(local, ".invoke-link-link.txt.tmp")); assert.NoError(t, err,
+				"a file named like a temporary link was lost in transit") {
+				assert.Equal(t, "the caller's own", string(content))
+			}
+
+			linkTarget, err := os.Readlink(filepath.Join(local, "link.txt"))
+			assert.NoError(t, err, "link.txt must arrive as a link")
+			assert.Equal(t, "real.txt", linkTarget)
 		},
 	}
 }
