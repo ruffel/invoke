@@ -99,6 +99,33 @@ func TestUnwindDoesNotWaitBeforeTheCopyHasASession(t *testing.T) {
 	}
 }
 
+// TestUnwindDoesNotWaitForSetupToEnd pins the silent server's case: the
+// setup in flight is waiting on a round trip only the connection going
+// can end, so unwind must return without its outcome, and a close after
+// it must not wait either.
+func TestUnwindDoesNotWaitForSetupToEnd(t *testing.T) {
+	t.Parallel()
+
+	var session sftpSession
+
+	never := make(chan transferResult)
+	finished := make(chan struct{})
+
+	go func() {
+		session.unwind(never, time.Hour)
+		session.close()
+		close(finished)
+	}()
+
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		require.Fail(t, "unwind waited for a setup the server would never let finish")
+	}
+
+	assert.False(t, session.adoptSession(nil), "a session opened after the transfer gave up must be refused")
+}
+
 // TestSFTPContainsTreatsTheRootAsItsOwnBoundary checks the remote side's
 // path algebra places entries under "/" inside it.
 func TestSFTPContainsTreatsTheRootAsItsOwnBoundary(t *testing.T) {

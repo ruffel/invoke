@@ -167,24 +167,38 @@ func (e *Environment) Capabilities() invoke.Capabilities {
 
 // LookPath resolves name inside the container.
 func (e *Environment) LookPath(ctx context.Context, name string) (string, error) {
-	if err := e.life.Err(); err != nil {
-		return "", fmt.Errorf("docker: lookpath: %w", err)
-	}
-
 	if !e.hasShell {
+		if err := e.life.Err(); err != nil {
+			return "", fmt.Errorf("docker: lookpath: %w", err)
+		}
+
 		return "", fmt.Errorf("docker: lookpath %q: container has no shell: %w", name, invoke.ErrNotSupported)
 	}
 
-	out, code, err := e.runRaw(ctx, []string{"sh", "-c", lookPathScript(), "sh", name})
-	if err != nil {
-		return "", fmt.Errorf("docker: lookpath %q: %w", name, err)
+	var path string
+
+	// Run for the life of the Environment, so Close stops a lookup it
+	// lands in the middle of and waits for it, rather than returning
+	// while the lookup goes on reaching the daemon.
+	err := e.life.Run(ctx, func(ctx context.Context) error {
+		out, code, err := e.runRaw(ctx, []string{"sh", "-c", lookPathScript(), "sh", name})
+		if err != nil {
+			return fmt.Errorf("docker: lookpath %q: %w", name, err)
+		}
+
+		if code != 0 {
+			return fmt.Errorf("docker: lookpath %q: %w", name, invoke.ErrNotFound)
+		}
+
+		path = strings.TrimSpace(out)
+
+		return nil
+	})
+	if errors.Is(err, invoke.ErrClosed) {
+		return "", fmt.Errorf("docker: lookpath: %w", err)
 	}
 
-	if code != 0 {
-		return "", fmt.Errorf("docker: lookpath %q: %w", name, invoke.ErrNotFound)
-	}
-
-	return strings.TrimSpace(out), nil
+	return path, err
 }
 
 // Close marks the environment closed, stops transfers in flight and

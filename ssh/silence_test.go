@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -140,10 +141,10 @@ func TestNewReturnsWhenTheServerFallsSilentAfterLogin(t *testing.T) {
 	}
 }
 
-// TestCallsReturnWhenTheServerFallsSilent checks Start and LookPath give up
-// when their context ends, on a connection whose server has stopped
-// answering. Probing is disabled, so nothing but the context can end the
-// wait.
+// TestCallsReturnWhenTheServerFallsSilent checks Start, LookPath and the
+// transfers give up when their context ends, on a connection whose server
+// has stopped answering. Probing is disabled, so nothing but the context
+// can end the wait.
 func TestCallsReturnWhenTheServerFallsSilent(t *testing.T) {
 	t.Parallel()
 
@@ -163,6 +164,17 @@ func TestCallsReturnWhenTheServerFallsSilent(t *testing.T) {
 			_, err := env.LookPath(ctx, "true")
 
 			return err
+		}},
+		{name: "Upload", call: func(ctx context.Context, env *ssh.Environment) error {
+			src := filepath.Join(t.TempDir(), "file.txt")
+			if err := os.WriteFile(src, []byte("payload"), 0o600); err != nil {
+				return err
+			}
+
+			return env.Upload(ctx, src, "file.txt")
+		}},
+		{name: "Download", call: func(ctx context.Context, env *ssh.Environment) error {
+			return env.Download(ctx, "file.txt", filepath.Join(t.TempDir(), "file.txt"))
 		}},
 	}
 
@@ -275,4 +287,41 @@ func deliveryFileWritten(t *testing.T, srv *testServer) string {
 	t.Fatal("no delivery file was written")
 
 	return ""
+}
+
+// TestLookPathStoppedByCloseReportsClosed checks a LookPath that Close
+// lands in the middle of fails wrapping ErrClosed. The lookup's session
+// is open and unanswered when Close drops the connection under it; that
+// read as a TransportError once, which a retry acts on, though nothing a
+// retry does can get past a closed Environment.
+func TestLookPathStoppedByCloseReportsClosed(t *testing.T) {
+	t.Parallel()
+
+	srv := startTestServer(t)
+	env := dialWithoutProbing(t, srv)
+
+	// The probe New ran is gone, so the session counted below is the
+	// lookup's.
+	require.Eventually(t, func() bool { return srv.openSessions() == 0 }, silenceBound, 10*time.Millisecond,
+		"the probe's session never closed")
+	srv.silentSessions.Store(true)
+
+	done := make(chan error, 1)
+
+	go func() {
+		_, err := env.LookPath(t.Context(), "true")
+		done <- err
+	}()
+
+	require.Eventually(t, func() bool { return srv.openSessions() > 0 }, silenceBound, 10*time.Millisecond,
+		"LookPath never opened its session")
+
+	require.NoError(t, returnsWithin(t, env.Close))
+
+	err := returnsWithin(t, func() error { return <-done })
+	require.ErrorIs(t, err, invoke.ErrClosed)
+
+	var transportErr *invoke.TransportError
+
+	assert.NotErrorAs(t, err, &transportErr, "a lookup Close stopped is not a transport failure")
 }
