@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 )
 
@@ -130,7 +131,11 @@ func (e *Executor) Output(ctx context.Context, cmd Command, opts ...Option) ([]b
 	// after the caller's options (retry safety is not negotiable here).
 	// The IO it supplies carries no Stderr, so Run retains the tail an
 	// ExitError travels with.
-	_, err := e.Run(ctx, cmd, IO{}, append(opts, WithFreshIO(fresh))...)
+	//
+	// Clipped, so the append copies. A caller passing a slice with
+	// opts... shares its spare capacity with every other call given it,
+	// and two running at once would capture into each other's buffers.
+	_, err := e.Run(ctx, cmd, IO{}, append(slices.Clip(opts), WithFreshIO(fresh))...)
 
 	return stdout.Bytes(), err
 }
