@@ -331,16 +331,6 @@ func (m *misbehaveEnv) Download(ctx context.Context, remotePath, localPath strin
 	return m.stripNotExist(err)
 }
 
-// stripNotExist is the plainMissingSource defect, docker's old behaviour:
-// a missing source reported as something other than a missing file.
-func (m *misbehaveEnv) stripNotExist(err error) error {
-	if err != nil && m.d.plainMissingSource && errors.Is(err, fs.ErrNotExist) {
-		return errors.New(err.Error())
-	}
-
-	return err
-}
-
 func (m *misbehaveEnv) OS() invoke.TargetOS {
 	os := m.base.OS()
 	if m.d.lieOS {
@@ -601,6 +591,16 @@ func (m *misbehaveEnv) substituteSource(localPath string) (string, func(), error
 	}
 
 	return localPath, func() {}, nil
+}
+
+// stripNotExist is the plainMissingSource defect, docker's old behaviour:
+// a missing source reported as something other than a missing file.
+func (m *misbehaveEnv) stripNotExist(err error) error {
+	if err != nil && m.d.plainMissingSource && errors.Is(err, fs.ErrNotExist) {
+		return errors.New(err.Error())
+	}
+
+	return err
 }
 
 // misreportCanceledUpload applies the defects that act on a canceled
