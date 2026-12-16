@@ -75,11 +75,13 @@ invocation, not the command. Transfers ride the same environment:
 `env.Upload(ctx, "./dist", "/srv/app")` copies a file or a whole tree.
 
 To run the same command elsewhere, construct a different target. A remote
-host authenticates with a key file, an agent (`ssh.WithAgent`, or
-`ssh.WithAgentSocket` for one `SSH_AUTH_SOCK` does not name), a
-password, or several of them, and verifies the host key against the file
-you name — there is no trust-on-first-use. Credentials are offered in
-OpenSSH's order whatever order the options are given in: the key file,
+host authenticates with a key file, keys already in memory
+(`ssh.WithSigners`, for a key from a secrets manager, a certificate or a
+hardware key), an agent (`ssh.WithAgent`, or `ssh.WithAgentSocket` for
+one `SSH_AUTH_SOCK` does not name), a password, or several of them, and
+verifies the host key against the file you name — there is no
+trust-on-first-use. Credentials are offered in OpenSSH's order whatever
+order the options are given in: the key file, then the in-memory keys,
 then the agent's keys, then the password, sent only if no key was
 accepted:
 

@@ -329,3 +329,191 @@ func TestPublicKeysAreOfferedBeforeThePassword(t *testing.T) {
 			"the password is the fallback, tried only once the key was refused")
 	})
 }
+
+// newCertSigner issues an SSH user certificate for priv, signed by a fresh
+// certificate authority, and returns a signer that offers it.
+func newCertSigner(t *testing.T, priv ed25519.PrivateKey) xssh.Signer {
+	t.Helper()
+
+	signer, err := xssh.NewSignerFromKey(priv)
+	require.NoError(t, err, "client signer")
+
+	_, caPriv, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err, "CA key")
+
+	ca, err := xssh.NewSignerFromKey(caPriv)
+	require.NoError(t, err, "CA signer")
+
+	cert := &xssh.Certificate{
+		Key:             signer.PublicKey(),
+		CertType:        xssh.UserCert,
+		KeyId:           "invoke test certificate",
+		ValidPrincipals: []string{"tester"},
+		ValidBefore:     xssh.CertTimeInfinity,
+	}
+	require.NoError(t, cert.SignCert(rand.Reader, ca), "sign certificate")
+
+	certSigner, err := xssh.NewCertSigner(cert, signer)
+	require.NoError(t, err, "certificate signer")
+
+	return certSigner
+}
+
+// TestSignerAuthentication covers keys that never touch the disk: one
+// parsed from PEM bytes, as a caller reading a secrets manager would, and
+// a user certificate, which no key file option could express.
+func TestSignerAuthentication(t *testing.T) {
+	t.Parallel()
+
+	t.Run("key parsed from memory", func(t *testing.T) {
+		t.Parallel()
+
+		priv, pub := newClientKey(t)
+		srv := startTestServer(t, withAuthorizedKey(pub))
+
+		block, err := xssh.MarshalPrivateKey(priv, "invoke test key")
+		require.NoError(t, err, "marshal key")
+
+		signer, err := xssh.ParsePrivateKey(pem.EncodeToMemory(block))
+		require.NoError(t, err, "parse key")
+
+		env := dialWithAuth(t, srv, ssh.WithSigners(signer))
+		runEcho(t, env)
+	})
+
+	t.Run("user certificate", func(t *testing.T) {
+		t.Parallel()
+
+		priv, _ := newClientKey(t)
+		signer := newCertSigner(t, priv)
+
+		// The test server authorizes by exact bytes, so authorizing the
+		// certificate proves the certificate, not the bare key, was offered.
+		srv := startTestServer(t, withAuthorizedKey(signer.PublicKey()))
+
+		env := dialWithAuth(t, srv, ssh.WithSigners(signer))
+		runEcho(t, env)
+	})
+}
+
+// TestSignersAreOfferedBetweenTheKeyFileAndTheAgent pins where in-memory
+// keys sit in the order [ssh.Config] documents, and that they share the
+// one publickey method with the others: a refused signer does not stop
+// the agent being asked.
+func TestSignersAreOfferedBetweenTheKeyFileAndTheAgent(t *testing.T) {
+	t.Parallel()
+
+	filePriv, filePub := newClientKey(t)
+	firstPriv, firstPub := newClientKey(t)
+	secondPriv, secondPub := newClientKey(t)
+	agentPriv, agentPub := newClientKey(t)
+	srv := startTestServer(t, withAuthorizedKey(agentPub))
+
+	first, err := xssh.NewSignerFromKey(firstPriv)
+	require.NoError(t, err)
+
+	second, err := xssh.NewSignerFromKey(secondPriv)
+	require.NoError(t, err)
+
+	// The agent and the signers are named before the key file, and the
+	// signers over two calls, to show neither option order decides.
+	env := dialWithAuth(t, srv,
+		ssh.WithAgentSocket(startAgent(t, agentPriv)),
+		ssh.WithSigners(first),
+		ssh.WithSigners(second),
+		ssh.WithPrivateKey(writeKeyFile(t, filePriv, "")))
+	runEcho(t, env)
+
+	assert.Equal(t, []string{
+		"publickey " + xssh.FingerprintSHA256(filePub),
+		"publickey " + xssh.FingerprintSHA256(firstPub),
+		"publickey " + xssh.FingerprintSHA256(secondPub),
+		"publickey " + xssh.FingerprintSHA256(agentPub),
+	}, srv.authSeen(), "key file, then the signers as given, then the agent")
+}
+
+// TestJumpHostAuthenticatesWithSigners checks a hop takes signers like
+// any other credential, independently of the target's.
+func TestJumpHostAuthenticatesWithSigners(t *testing.T) {
+	t.Parallel()
+
+	jumpPriv, jumpPub := newClientKey(t)
+	jump := startTestServer(t, withAuthorizedKey(jumpPub))
+	target := startTestServer(t)
+
+	jumpSigner, err := xssh.NewSignerFromKey(jumpPriv)
+	require.NoError(t, err)
+
+	env, err := ssh.New(t.Context(), target.host(),
+		ssh.WithPort(target.port()),
+		ssh.WithUser("tester"),
+		ssh.WithPassword(testPassword),
+		ssh.WithHostKeyCallback(xssh.FixedHostKey(target.hostKey)),
+		ssh.WithJumpHost(jump.host(),
+			ssh.WithPort(jump.port()),
+			ssh.WithUser("tester"),
+			ssh.WithSigners(jumpSigner),
+			ssh.WithHostKeyCallback(xssh.FixedHostKey(jump.hostKey))),
+	)
+	require.NoError(t, err, "connecting through a jump host that takes a signer")
+
+	t.Cleanup(func() { _ = env.Close() })
+
+	runEcho(t, env)
+	assert.Equal(t, []string{"publickey " + xssh.FingerprintSHA256(jumpPub)}, jump.authSeen(),
+		"the jump host was logged into with the signer, not a password")
+}
+
+// TestBadSignersAreRefusedBeforeDialing pins that a nil signer, or a
+// WithSigners call given none, is reported by New and names its hop, rather
+// than being skipped in favour of another credential. Nothing listens, so
+// these run without a server.
+func TestBadSignersAreRefusedBeforeDialing(t *testing.T) {
+	t.Parallel()
+
+	priv, _ := newClientKey(t)
+
+	good, err := xssh.NewSignerFromKey(priv)
+	require.NoError(t, err)
+
+	cases := []struct {
+		name string
+		opts []ssh.Option
+		want string
+	}{
+		{
+			name: "no signers",
+			opts: []ssh.Option{ssh.WithSigners()},
+			want: `ssh: host "127.0.0.1": WithSigners was given no signers`,
+		},
+		{
+			name: "a nil signer",
+			opts: []ssh.Option{ssh.WithSigners(good, nil)},
+			want: `ssh: host "127.0.0.1": signer 2 of 2 is nil`,
+		},
+		{
+			name: "a nil signer on a jump host",
+			opts: []ssh.Option{ssh.WithJumpHost("192.0.2.1",
+				ssh.WithSigners(nil),
+				ssh.WithInsecureIgnoreHostKey())},
+			want: `ssh: jump host "192.0.2.1": signer 1 of 1 is nil`,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			// A password is configured too: the bad option must be refused,
+			// not skipped in favour of it.
+			opts := append([]ssh.Option{
+				ssh.WithUser("tester"),
+				ssh.WithPassword(testPassword),
+				ssh.WithInsecureIgnoreHostKey(),
+			}, tc.opts...)
+
+			_, err := ssh.New(t.Context(), "127.0.0.1", opts...)
+			require.EqualError(t, err, tc.want)
+		})
+	}
+}
