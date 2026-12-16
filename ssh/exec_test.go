@@ -442,7 +442,7 @@ func TestFileEnvRouteKeepsACommandsOwnExit93(t *testing.T) {
 
 	marker := filepath.Join(t.TempDir(), "ran")
 
-	cmd := invoke.Shell("touch " + marker + "; exit 93")
+	cmd := invoke.New("sh", "-c", `touch "$1"; exit 93`, "sh", marker)
 	cmd.Env = []string{"TOKEN=delivered"}
 
 	_, result, err := runOutput(t, env, cmd)

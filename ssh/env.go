@@ -66,13 +66,17 @@ const (
 // its marker, and removes the marker if so. It is detached from any
 // caller's context, as removeRemoteFile is: the outcome it decides has
 // already happened.
+//
+// Only whether the marker is there decides the answer. Removing it is
+// best effort, and a removal that fails says nothing about whether the
+// guard fired.
 func (e *Environment) askDelivery(path string) deliveryVerdict {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(context.Background()), cleanupTimeout)
 	defer cancel()
 
 	marker := quoteArg(path + undeliveredSuffix)
 
-	_, code, err := e.runRaw(ctx, "[ -e "+marker+" ] || exit 1; rm -f "+marker)
+	_, code, err := e.runRaw(ctx, "[ -e "+marker+" ] || exit 1; rm -f "+marker+"; exit 0")
 
 	switch {
 	case err != nil:
