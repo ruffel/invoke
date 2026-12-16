@@ -34,7 +34,12 @@ just test-integration   # everything needing a container runtime
 
 Run `just check` before pushing. `just vulncheck` scans both modules
 for known vulnerabilities; it needs the network, and CI runs it on every
-change and nightly. The integration lanes run the contract
+change and nightly.
+
+Code that reads what a target sends back, such as a download's archive,
+has a fuzz test whose seed inputs run with every `just test`. `just fuzz
+5m` fuzzes beyond them, as CI does nightly; an input it finds is kept as
+a seed once the fault it shows is fixed. The integration lanes run the contract
 suite against a real OpenSSH server and a real container and compare
 the providers against each other; they need a container runtime, which
 is why they are not part of `just check`.

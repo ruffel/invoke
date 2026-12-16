@@ -65,6 +65,13 @@ func extractTree(ctx context.Context, tr *tar.Reader, dst string, cfg invoke.Tra
 			return err
 		}
 
+		// A name like "." is the destination itself, which only a
+		// directory entry may be. Anything else there would replace it, or
+		// put a temporary beside it, in the directory above.
+		if target == dst && header.Typeflag != tar.TypeDir {
+			return fmt.Errorf("archive entry %q names the destination itself", header.Name)
+		}
+
 		if header.Typeflag == tar.TypeDir {
 			if err := ensureContainedDir(dst, target); err != nil {
 				return err
@@ -399,6 +406,10 @@ func extractHardlink(dst, linkName, target string) error {
 	source, err := entryPath(dst, linkName)
 	if err != nil {
 		return err
+	}
+
+	if source == dst {
+		return fmt.Errorf("archive hard link %q names the destination itself", linkName)
 	}
 
 	// The source is a path the archive names rather than one the extractor

@@ -1,0 +1,63 @@
+# Fuzzes what handles input a target controls, for longer than a change's
+# CI can spare. The seed inputs already run on every change, as ordinary
+# tests; this explores beyond them, nightly.
+#
+# A failure prints the input that caused it, which reproduces it when
+# saved under the package's testdata/fuzz/<Fuzz test>/ and run with
+# go test -run=<Fuzz test>/<file name>.
+name: Fuzz
+
+on:
+  schedule:
+    # A different minute from the flake watch and the vulnerability scan,
+    # so the three do not queue together.
+    - cron: "53 2 * * *"
+  workflow_dispatch:
+    inputs:
+      fuzztime:
+        description: How long to fuzz each target, as go test reads -fuzztime
+        required: false
+        default: 10m
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: Fuzz (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # A download's archive comes from the container, which may be
+          # hostile; nothing in it may reach outside the destination.
+          - target: FuzzDownloadStaysInside
+            dir: docker
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Fuzz ${{ matrix.target }}
+        env:
+          TARGET: ${{ matrix.target }}
+          FUZZTIME: ${{ inputs.fuzztime || '10m' }}
+          DIR: ${{ matrix.dir }}
+        run: cd "$DIR" && go test -run='^$' -fuzz="^${TARGET}\$" -fuzztime="$FUZZTIME" .
+      - name: Print the input that failed
+        if: failure()
+        env:
+          TARGET: ${{ matrix.target }}
+          DIR: ${{ matrix.dir }}
+        run: |
+          for input in "$DIR/testdata/fuzz/$TARGET"/*; do
+            [ -f "$input" ] || continue
+            echo "::group::$input"
+            cat "$input"
+            echo "::endgroup::"
+          done
