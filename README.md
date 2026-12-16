@@ -464,6 +464,16 @@ that contradicts the documentation or the contract suite is a bug, and
 its fix ships in any release, even where a caller came to depend on it.
 The two modules are released together, at one version.
 
+The interfaces are closed for v1. `Environment`, `Process` and
+`invoketest.T` will not gain a method in a v1 release, because a new
+method stops every implementation outside this repository compiling: a
+provider of your own, or a test double. Anything new arrives as a
+function, an option, or a separate interface a provider may also satisfy
+and callers check for. Changes to the interfaces themselves wait for v2.
+New contracts can still be added to `invoketest` in a minor release, since
+each one checks behaviour the documentation already promises; a provider
+that starts failing one was already not doing what the interface says.
+
 POSIX targets: Linux and macOS hosts, Linux containers.
 Everything compiles on Windows, but execution semantics are out of scope
 for now. Go 1.26 or newer.

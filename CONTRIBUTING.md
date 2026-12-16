@@ -136,6 +136,13 @@ The Go API is at v1, so it needs a new major version and a new module
 path, and the release draft cannot produce one. Raise it in an issue
 before writing it.
 
+Adding a method to `Environment`, `Process` or `invoketest.T` is one of
+those, even though it changes nothing for callers: it breaks every
+implementation outside the repository. Those interfaces are closed for
+v1. A new capability arrives as a function, an option, or a separate
+interface a provider may also satisfy, which callers check for with a
+type assertion.
+
 Release notes are drafted automatically as pull requests merge, so a
 well-titled pull request is the changelog entry.
 
