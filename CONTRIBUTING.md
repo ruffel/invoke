@@ -32,7 +32,9 @@ just check              # format, lint, tidy, cross-build, race tests
 just test-integration   # everything needing a container runtime
 ```
 
-Run `just check` before pushing. The integration lanes run the contract
+Run `just check` before pushing. `just vulncheck` scans both modules
+for known vulnerabilities; it needs the network, and CI runs it on every
+change and nightly. The integration lanes run the contract
 suite against a real OpenSSH server and a real container and compare
 the providers against each other; they need a container runtime, which
 is why they are not part of `just check`.
