@@ -29,6 +29,16 @@ func TestExitErrorMessage(t *testing.T) {
 			err:  &invoke.ExitError{Code: -1, Signal: invoke.SIGKILL},
 			want: "process terminated by signal KILL",
 		},
+		{
+			name: "non-zero exit, named",
+			err:  &invoke.ExitError{Code: 3, Path: "git"},
+			want: "git: process exited with code 3",
+		},
+		{
+			name: "signal termination, named",
+			err:  &invoke.ExitError{Code: -1, Signal: invoke.SIGKILL, Path: "git"},
+			want: "git: process terminated by signal KILL",
+		},
 	}
 
 	for _, tt := range tests {

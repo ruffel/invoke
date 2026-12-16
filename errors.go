@@ -61,15 +61,30 @@ type ExitError struct {
 	// attached by the [Executor] for diagnostics whenever the caller did
 	// not claim the stream. Providers leave it empty.
 	Stderr []byte
+
+	// Path names the executable that failed, as the caller's
+	// [Command.Path] gave it, so an error in a log of many commands can
+	// be told apart. It is only ever the executable: arguments,
+	// environment and standard error may carry secrets, and an error
+	// message travels further than the command did. Under [WithSudo] it
+	// is the wrapped command, not sudo. The [Executor] sets it;
+	// providers leave it empty, and the message then reads as before.
+	Path string
 }
 
-// Error returns a description of how the process terminated.
+// Error returns a description of how the process terminated, led by the
+// executable's path when Path is set.
 func (e *ExitError) Error() string {
+	msg := fmt.Sprintf("process exited with code %d", e.Code)
 	if e.Signal != "" {
-		return fmt.Sprintf("process terminated by signal %s", e.Signal)
+		msg = fmt.Sprintf("process terminated by signal %s", e.Signal)
 	}
 
-	return fmt.Sprintf("process exited with code %d", e.Code)
+	if e.Path != "" {
+		return e.Path + ": " + msg
+	}
+
+	return msg
 }
 
 // TransportError reports that the transport to the target failed, leaving
