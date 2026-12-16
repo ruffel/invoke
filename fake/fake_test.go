@@ -685,6 +685,26 @@ func TestSeedingFollowsLinksAsTheHostDoes(t *testing.T) {
 	assert.ErrorIs(t, env.Symlink("elsewhere", "/srv/current"), fs.ErrExist, "nothing is replaced by a link")
 }
 
+// TestSymlinkRefusesAnEmptyTarget checks an empty target is refused before
+// anything is made: the store marks a regular file by an empty target, so
+// it would otherwise leave a file where a link was asked for.
+func TestSymlinkRefusesAnEmptyTarget(t *testing.T) {
+	t.Parallel()
+
+	env := fake.New()
+
+	t.Cleanup(func() { _ = env.Close() })
+
+	err := env.Symlink("", "/srv/new/link")
+	require.ErrorIs(t, err, fs.ErrNotExist)
+
+	var pathErr *fs.PathError
+	require.ErrorAs(t, err, &pathErr)
+
+	_, err = fs.Stat(env.FS(), "srv")
+	assert.ErrorIs(t, err, fs.ErrNotExist, "a refused link creates no parents")
+}
+
 // TestSeedingAfterCloseIsRefused checks seeding ends with the target, as
 // every other method does.
 func TestSeedingAfterCloseIsRefused(t *testing.T) {

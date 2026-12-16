@@ -32,27 +32,24 @@ import (
 // directory at name is an error. Errors are *fs.PathError where the
 // filesystem refused.
 func (e *Environment) WriteFile(name string, data []byte, mode fs.FileMode) error {
-	return e.seed("write file", name, func(view vfsFS) error {
-		target, err := view.inParent(name)
-		if err != nil {
-			return err
-		}
-
-		if node, _, ok := e.fs.meta(target); ok && node.link != "" {
-			if target, err = view.Resolve(target); err != nil {
-				return err
-			}
-		}
-
-		return e.fs.writeFile(target, data, mode.Perm())
+	return e.seed("write file", name, func(vfsFS) error {
+		return e.fs.writeThrough(vfsClean("/", name), data, mode.Perm())
 	})
 }
 
 // Symlink creates newname as a symbolic link to oldname, creating any
 // missing parent directories. oldname is stored as written, relative or
 // absolute, and need not exist, as os.Symlink allows. Anything already
-// at newname is an error wrapping [fs.ErrExist], as with os.Symlink.
+// at newname is an error wrapping [fs.ErrExist], as with os.Symlink. An
+// empty oldname is refused, wrapping [fs.ErrNotExist] as os.Symlink's
+// ENOENT does, before anything is created: the store would otherwise keep
+// it as a regular file, an empty target being how it marks "not a link".
 func (e *Environment) Symlink(oldname, newname string) error {
+	if oldname == "" {
+		return fmt.Errorf("fake: symlink: %w",
+			&fs.PathError{Op: "symlink", Path: newname, Err: fs.ErrNotExist})
+	}
+
 	return e.seed("symlink", newname, func(view vfsFS) error {
 		return view.Symlink(oldname, newname)
 	})

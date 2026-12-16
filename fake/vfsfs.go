@@ -265,6 +265,17 @@ func (f vfsFS) Readlink(p string) (string, error) {
 // filepath.EvalSymlinks does on the host. A path that does not exist is an
 // error.
 func (f vfsFS) Resolve(p string) (string, error) {
+	return resolvePath(p, func(q string) (vnode, bool) {
+		node, _, ok := f.v.meta(q)
+
+		return node, ok
+	})
+}
+
+// resolvePath is Resolve over any lookup: the locking one Resolve uses, or
+// the store's map itself for a caller already holding the lock, which
+// must resolve and act in the same step.
+func resolvePath(p string, lookup func(string) (vnode, bool)) (string, error) {
 	cur := "/"
 	queue := splitVFSPath(vfsClean("/", p))
 	hops := 0
@@ -284,7 +295,7 @@ func (f vfsFS) Resolve(p string) (string, error) {
 
 		next := path.Join(cur, name)
 
-		node, _, ok := f.v.meta(next)
+		node, ok := lookup(next)
 		if !ok {
 			return "", notExist("resolve", p)
 		}
