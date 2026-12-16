@@ -456,6 +456,31 @@ func TestFileEnvIsRemovedWhenTheCommandCannotStart(t *testing.T) {
 		"values the caller deemed too sensitive for an argv must not persist in /tmp")
 }
 
+// TestFileEnvIsRemovedWhenItsWriteFails checks a delivery file whose write
+// was reported as failed is removed, whatever it got as far as writing.
+// The values in it were meant to exist only for the instant before the
+// command reads them, and no command will.
+func TestFileEnvIsRemovedWhenItsWriteFails(t *testing.T) {
+	t.Parallel()
+
+	srv := startTestServer(t, withRefusedEnv(), withFailedEnvWrites())
+	env := dialServer(t, srv)
+
+	cmd := invoke.New("true")
+	cmd.Env = []string{"TOKEN=partly-written"}
+
+	proc, err := env.Start(t.Context(), cmd, invoke.IO{})
+	if err == nil {
+		_ = proc.Close()
+
+		require.Fail(t, "the write of the delivery file failed; Start cannot have succeeded")
+	}
+
+	_, statErr := os.Stat(deliveredEnvFile(t, srv))
+	assert.True(t, os.IsNotExist(statErr),
+		"values the caller deemed too sensitive for an argv must not persist in /tmp")
+}
+
 // TestTeardownKillSurvivesADroppedSignal checks that Close and
 // cancellation still end the remote command when the server drops the
 // first kill. OpenSSH does that to a kill that arrives before the

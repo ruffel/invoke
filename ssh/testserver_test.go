@@ -88,6 +88,11 @@ type testServer struct {
 	// then never starts.
 	refuseEnvCommandExec bool
 
+	// failEnvWrites lets the write of a delivery file complete and then
+	// reports it failed, as a write that ran out of room part way through
+	// does: something is on disk, and the client was told it failed.
+	failEnvWrites bool
+
 	// blackholed, once set, stops the server answering global requests
 	// while keeping every connection open — a link that silently died.
 	blackholed atomic.Bool
@@ -286,6 +291,12 @@ func withSabotagedEnvFile() serverOption {
 // delivery-file prologue.
 func withRefusedEnvCommandExec() serverOption {
 	return func(s *testServer) { s.refuseEnvCommandExec = true }
+}
+
+// withFailedEnvWrites reports every write of a delivery file as failed,
+// after letting it write.
+func withFailedEnvWrites() serverOption {
+	return func(s *testServer) { s.failEnvWrites = true }
 }
 
 func withExtraHostKey(signer ssh.Signer) serverOption {
@@ -733,11 +744,7 @@ func (s *testServer) handleSession(channel ssh.Channel, requests <-chan *ssh.Req
 				removeEnvFilesNamedIn(line)
 			}
 
-			if s.unameOutput != "" && strings.Contains(line, "uname") {
-				// The probe runs a real command either way; only the
-				// answer is staged.
-				line = "echo " + s.unameOutput
-			}
+			line = s.stagedLine(line)
 
 			// The reply must go out before the command starts. A command can
 			// finish and close the channel in single-digit milliseconds, and a
@@ -877,6 +884,23 @@ func (s *sessionState) forwardSignal(name string) {
 
 // runExec runs the requested command through the host shell, wiring the
 // channel to its streams, then reports the exit status or signal.
+// stagedLine is the command line the server runs in place of line, for a
+// test that stages a particular answer.
+func (s *testServer) stagedLine(line string) string {
+	switch {
+	case s.unameOutput != "" && strings.Contains(line, "uname"):
+		// The probe runs a real command either way; only the answer is
+		// staged.
+		return "echo " + s.unameOutput
+
+	case s.failEnvWrites && strings.Contains(line, "cat > '"+envFilePrefix):
+		return line + "; exit 1"
+
+	default:
+		return line
+	}
+}
+
 func (s *testServer) runExec(channel ssh.Channel, state *sessionState, command string) {
 	if s.holdCommands && strings.Contains(command, "exec '") {
 		defer s.heldOnce.Do(func() { close(s.heldEnded) })
