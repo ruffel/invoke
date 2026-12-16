@@ -59,6 +59,14 @@ func TestScratchProbeChoosesAWritableDirectory(t *testing.T) {
 	notADir := filepath.Join(t.TempDir(), "file")
 	require.NoError(t, os.WriteFile(notADir, nil, 0o600))
 
+	// A link is judged by the directory it leads to, not by its own mode,
+	// which some systems report as 0755 and others as 0777.
+	shared := t.TempDir()
+	require.NoError(t, os.Chmod(shared, 0o777))
+
+	linkToShared := filepath.Join(t.TempDir(), "link")
+	require.NoError(t, os.Symlink(shared, linkToShared))
+
 	tests := []struct {
 		name   string
 		tmpdir string
@@ -71,6 +79,7 @@ func TestScratchProbeChoosesAWritableDirectory(t *testing.T) {
 		{name: "a sticky TMPDIR anyone can write", tmpdir: t.TempDir(), mode: 0o777 | os.ModeSticky, chosen: true},
 		{name: "a TMPDIR anyone can write without the sticky bit is refused", tmpdir: t.TempDir(), mode: 0o777},
 		{name: "a TMPDIR its group can write without the sticky bit is refused", tmpdir: t.TempDir(), mode: 0o770},
+		{name: "a TMPDIR linking to a directory anyone can write without the sticky bit is refused", tmpdir: linkToShared},
 		{name: "a TMPDIR that does not exist is skipped", tmpdir: filepath.Join(t.TempDir(), "missing")},
 		{name: "a relative TMPDIR is skipped", tmpdir: "relative-tmp"},
 		{name: "a TMPDIR that is a file is skipped", tmpdir: notADir},

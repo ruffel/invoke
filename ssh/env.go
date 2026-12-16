@@ -303,9 +303,9 @@ func scratchProbeScript(name string) string {
 		`for d in "${TMPDIR:-}" /tmp /var/tmp /dev/shm /run "${HOME:-}"; do ` +
 		`case "$d" in /*) ;; *) continue ;; esac; ` +
 		`[ -d "$d" ] || continue; ` +
-		`o=$(ls -ldn "$d" | awk '{ print $3 }') || continue; ` +
+		`o=$(ls -ldnL "$d" | awk '{ print $3 }') || continue; ` +
 		`[ "$o" = 0 ] || [ "$o" = "$u" ] || continue; ` +
-		`s=$(find "$d" -prune \( -perm -0002 -o -perm -0020 \) ! -perm -1000 -print) || continue; ` +
+		`s=$(find -H "$d" -prune \( -perm -0002 -o -perm -0020 \) ! -perm -1000 -print) || continue; ` +
 		`[ -z "$s" ] || continue; ` +
 		`if mkdir ` + entry + ` 2>/dev/null; then rmdir ` + entry + `; printf '%s\n' "$d"; exit 0; fi; ` +
 		`done; exit 1`
