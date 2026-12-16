@@ -19,8 +19,9 @@ containers through one provider-agnostic Go interface.
   merge.
 - **Retry-safe by construction.** The error taxonomy separates "ran and
   failed" from "could not run" from "the caller stopped it", and only
-  transport failures — the one family that says the command did not run —
-  are ever retried. A retry can never run a side-effectful command twice.
+  transport failures are ever retried. A command that ran, or was cut off
+  while it ran, is not run again. Docker has two gaps in that today,
+  described under [Caveats](#caveats).
 - **A test double that cannot drift.** The fake passes the same contract
   suite as the real providers, so tests written against it cannot come to
   rely on behavior no real target has.
@@ -231,8 +232,8 @@ func TestMyProvider(t *testing.T) {
 
 ## Caveats
 
-Each of these is a real constraint of the target rather than a limitation
-of the API, and each is covered by a test.
+Except where one is called a defect, each of these is a real constraint
+of the target rather than a limitation of the API.
 
 **Retries only re-run transport failures.** A connection dying under a
 running command is a transport failure by any ordinary reading, but the
@@ -245,6 +246,26 @@ nothing. A tree is not delivered as one unit, though. One that fails part
 way leaves the files it had already delivered, so a caller that needs the
 whole tree or none of it has to transfer it somewhere else and move it
 into place itself.
+
+**A retry does not reconnect.** An SSH `Environment` is one connection,
+made by `ssh.New` and never redialed. Once it is lost, every later call on
+it fails, and so does every retry, of a transfer as much as of a command.
+Make a new `Environment` to carry on. A transfer is safe to repeat on it; a
+command that was starting or running when the connection went may already
+have taken effect, even where the error is a `TransportError`. What a retry
+can get past over SSH is a failure the connection survived, such as a
+server refusing one more session. Docker's calls each reach the daemon for
+themselves, so a retry there can outlast a daemon that went away and came
+back. Connecting is not retried for either; `ssh.New` and `docker.New` run
+before there is an `Executor` to do it.
+
+**Docker can retry a command that ran.** This is a defect, not a
+constraint. If the daemon starts a command and its reply is lost, or it
+cannot be asked for the exit status once the command has finished, the
+failure is reported as a transport failure, and `WithRetry` runs the
+command again. Until that is fixed, do not set `WithRetry` for a docker
+command that must not run twice. Where an `Executor` sets it for
+everything, `invoke.WithRetry(1, nil)` on the call turns it off.
 
 **SSH environment variables need somewhere to go.** A server accepts only
 the variables its `AcceptEnv` setting names, and the stock setting names

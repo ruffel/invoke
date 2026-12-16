@@ -182,7 +182,8 @@ func (e *Executor) Lines(ctx context.Context, cmd Command, onLine func(string), 
 // failures per the executor's default policy. Transfers are path-based
 // and every file lands by rename, so a retry re-reads the source,
 // finishes what a failed attempt started, and never corrupts the
-// destination.
+// destination. As [WithRetry] says, it does not reconnect an Environment
+// whose connection is lost.
 func (e *Executor) Upload(ctx context.Context, localPath, remotePath string, opts ...TransferOption) error {
 	return e.retryTransfer(ctx, func() error {
 		return e.env.Upload(ctx, localPath, remotePath, opts...)

@@ -32,8 +32,8 @@
 // Every failure answers one question first: did the command run?
 //
 //   - [ExitError] — it ran and failed. The exit status is trustworthy.
-//   - [TransportError] — the connection to the target failed. Nothing can
-//     be concluded about the command.
+//   - [TransportError] — the connection to the target failed before the
+//     command started.
 //   - [ErrNotFound], [ErrInvalidWorkdir] — it could not be started.
 //   - [ErrClosed] — the process or environment was closed.
 //   - The context's own error, matching ctx.Err() — the caller canceled
@@ -41,7 +41,8 @@
 //   - [ErrNotSupported] — the target cannot do what was asked.
 //
 // Anything a provider cannot classify stays an ordinary error, and
-// ordinary errors are never retried. Retrying is something a provider has
+// ordinary errors are never retried. A connection lost while the command
+// was running is one of them, for the reason given below. Retrying is something a provider has
 // to earn by naming a failure as transient.
 //
 // # Retries
@@ -53,7 +54,12 @@
 // under a running command is a transport failure by any ordinary reading,
 // but the command may already have taken effect and nothing on this side
 // can tell whether it did. Retrying would run an arbitrary command a
-// second time, so such a failure is terminal and the error says so.
+// second time, so such a failure is terminal and the error says so. The
+// docker package documents two cases where it does not yet keep to this.
+//
+// A retry runs on the same [Environment], and does not reconnect one. An
+// ssh Environment is a single connection, so once that is lost no retry on
+// it can succeed, and the caller has to make another.
 //
 // File transfers are the exception, and only because they are built to
 // be: every file lands by rename, whole or not at all, so repeating a

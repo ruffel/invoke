@@ -59,6 +59,13 @@ var _ invoke.Environment = (*Environment)(nil)
 // ctx bounds establishing the connection only — every hop of it, where
 // [WithJumpHost] routes through an intermediate host. It does not govern
 // the Environment afterwards, which lives until Close.
+//
+// The connection is made once and never redialed. When it is lost, every
+// later call fails, whatever [invoke.WithRetry] allows, and the caller
+// connects again with New. A command that was starting or running when the
+// connection was lost may have taken effect. Its error does not always say
+// so: losing the reply to the request that starts a command is reported as
+// an [invoke.TransportError], though the server may have started it.
 func New(ctx context.Context, host string, opts ...Option) (*Environment, error) {
 	cfg := &Config{Host: host}
 	for _, opt := range opts {
