@@ -15,6 +15,7 @@ import (
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/client"
 	"github.com/ruffel/invoke"
+	"github.com/ruffel/invoke/internal/output"
 )
 
 // process implements invoke.Process for a command running in a container.
@@ -40,7 +41,7 @@ type process struct {
 	// stdout and stderr deliver to the caller's writers. A failure of
 	// theirs is kept apart from copyErr because it says nothing about
 	// the transport: the stream was fine, the destination was not.
-	stdout, stderr *outputSink
+	stdout, stderr *output.Sink
 
 	// tty records that a terminal was allocated, which changes both the
 	// framing of the daemon's stream and where stderr goes.
@@ -71,8 +72,8 @@ type process struct {
 
 // Start runs cmd in the container and returns a handle to it.
 func (e *Environment) Start(ctx context.Context, cmd invoke.Command, stdio invoke.IO) (invoke.Process, error) {
-	if err := e.checkOpen("start"); err != nil {
-		return nil, err
+	if err := e.life.Err(); err != nil {
+		return nil, fmt.Errorf("docker: start: %w", err)
 	}
 
 	if err := cmd.Validate(); err != nil {
@@ -111,14 +112,14 @@ func (e *Environment) Start(ctx context.Context, cmd invoke.Command, stdio invok
 		done:    make(chan struct{}),
 	}
 
-	if err := e.track(p); err != nil {
+	if err := e.life.Track(p); err != nil {
 		// The environment closed while the exec was being created; tear it
 		// down rather than leak it, detaching from ctx exactly as the other
 		// kill paths do.
 		//nolint:contextcheck // discard's kill detaches by design; see kill's comment.
 		p.discard()
 
-		return nil, err
+		return nil, fmt.Errorf("docker: start: %w", err)
 	}
 
 	// pumpStdin is not waited for. Closing the stream ends a copy blocked
@@ -148,7 +149,7 @@ func (e *Environment) preCheck(ctx context.Context, cmd invoke.Command) error {
 		return nil
 	}
 
-	callerPath, hasPath := envValue(cmd.Env, "PATH")
+	callerPath, hasPath := cmd.LookupEnv("PATH")
 
 	set := ""
 	if hasPath {
@@ -168,23 +169,6 @@ func (e *Environment) preCheck(ctx context.Context, cmd invoke.Command) error {
 	default:
 		return nil
 	}
-}
-
-// envValue returns the last value name carries in env, honoring the
-// last-wins rule the delivered environment has.
-//
-// It is invoke.Command.LookupEnv, which this module calls instead once a
-// release carries it: the module requires a released core version.
-func envValue(env []string, name string) (string, bool) {
-	value, found := "", false
-
-	for _, pair := range env {
-		if key, v, ok := strings.Cut(pair, "="); ok && key == name {
-			value, found = v, true
-		}
-	}
-
-	return value, found
 }
 
 // createExec registers the command with the daemon.
@@ -417,8 +401,8 @@ func (p *process) pumpStdin(stdin io.Reader) {
 func (p *process) pumpOutput(stdio invoke.IO) {
 	defer close(p.copied)
 
-	p.stdout = &outputSink{w: stdio.Stdout}
-	p.stderr = &outputSink{w: stdio.Stderr}
+	p.stdout = output.NewSink(stdio.Stdout)
+	p.stderr = output.NewSink(stdio.Stderr)
 
 	// Under a terminal the daemon sends the command's bytes as they are,
 	// with stderr already merged into them; without one it frames the two
@@ -437,41 +421,16 @@ func (p *process) pumpOutput(stdio invoke.IO) {
 	}
 }
 
-// outputSink hands the command's output to a caller's writer until that
-// writer fails, then discards the rest, so the stream can still be read to
-// its end. A nil writer discards everything.
-//
-// It is the core module's internal/output.Sink, which this module adopts
-// once a release carries it: the module requires a released core version.
-type outputSink struct {
-	w   io.Writer
-	err error
-}
-
-func (s *outputSink) Write(b []byte) (int, error) {
-	if s.w != nil && s.err == nil {
-		if _, err := s.w.Write(b); err != nil {
-			s.err = err
-		}
-	}
-
-	return len(b), nil
-}
-
 // writeErr is the first failure of the caller's writers, stdout's first.
 func (p *process) writeErr() error {
-	if p.stdout.err != nil {
-		return p.stdout.err
-	}
-
-	return p.stderr.err
+	return output.FirstErr(p.stdout, p.stderr)
 }
 
 // doWait collects the outcome once the output stream has ended, which is
 // the daemon's signal that the command finished.
 func (p *process) doWait() {
 	defer close(p.done)
-	defer p.env.untrack(p)
+	defer p.env.life.Untrack(p)
 	defer p.attach.Close()
 
 	// The attached stream ends when the command exits, so waiting on the

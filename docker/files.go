@@ -38,8 +38,8 @@ func (e *Environment) Download(ctx context.Context, remotePath, localPath string
 // client goes, so nothing it started reaches the daemon after Close has
 // returned.
 func (e *Environment) transfer(ctx context.Context, op string, run func(context.Context) error) error {
-	if err := e.checkOpen(op); err != nil {
-		return err
+	if err := e.life.Err(); err != nil {
+		return fmt.Errorf("docker: %s: %w", op, err)
 	}
 
 	if err := ctx.Err(); err != nil {
