@@ -65,6 +65,12 @@ type Environment struct {
 	// stopped, as without a shell.
 	scratch string
 
+	// workdir is the container's configured working directory, against
+	// which a relative transfer path resolves, as a command's relative
+	// paths do. Empty means none was configured, and then the daemon
+	// starts commands in /, so that is the base.
+	workdir string
+
 	// life is what Close ends: the commands still running and the
 	// transfers in flight.
 	life *lifetime.Lifetime
@@ -220,6 +226,12 @@ func (e *Environment) inspectContainer(ctx context.Context) error {
 	}
 
 	e.id = info.Container.ID
+
+	// The working directory is fixed when the container is created, so
+	// one look serves every transfer.
+	if info.Container.Config != nil {
+		e.workdir = info.Container.Config.WorkingDir
+	}
 
 	return nil
 }

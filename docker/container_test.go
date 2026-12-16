@@ -71,6 +71,15 @@ func startContainer(t *testing.T) string {
 func startContainerWith(t *testing.T, hostCfg *container.HostConfig) string {
 	t.Helper()
 
+	return startContainerFrom(t, &container.Config{}, hostCfg)
+}
+
+// startContainerFrom starts the test image under a caller-supplied
+// container configuration as well, for the tests that need one — a
+// working directory, say. Its image and command are set here.
+func startContainerFrom(t *testing.T, cfg *container.Config, hostCfg *container.HostConfig) string {
+	t.Helper()
+
 	cli := newClient(t)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -78,12 +87,12 @@ func startContainerWith(t *testing.T, hostCfg *container.HostConfig) string {
 
 	pullImage(ctx, t, cli)
 
+	cfg.Image = testImage
+	// Idle forever: the contracts exec into a running container.
+	cfg.Cmd = []string{"sleep", "infinity"}
+
 	created, err := cli.ContainerCreate(ctx, client.ContainerCreateOptions{
-		Config: &container.Config{
-			Image: testImage,
-			// Idle forever: the contracts exec into a running container.
-			Cmd: []string{"sleep", "infinity"},
-		},
+		Config:     cfg,
 		HostConfig: hostCfg,
 	})
 	require.NoError(t, err, "creating the container")
