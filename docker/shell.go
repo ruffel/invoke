@@ -73,23 +73,42 @@ esac`
 }
 
 // scratchProbeScript prints the first directory the container's user can
-// create an entry in, and exits 1 when there is none. $1 is a name no one
-// else can predict.
+// create an entry in, and that no other account can replace one in, and
+// exits 1 when there is none. $1 is a name no one else can predict.
 //
-// The wrapper records each command's process id in a file, and a fixed
-// /tmp is not always writable: a read-only root filesystem takes it with
-// it. An entry is created to find out, because a directory can be marked
-// writable on a filesystem mounted read-only.
+// The wrapper records each command's process id in a file there, and
+// Signal later kills whatever id that file holds, so the file must stay
+// the one the wrapper wrote. A fixed /tmp is not always writable either:
+// a read-only root filesystem takes it with it.
 //
+// A candidate is refused when another account could replace the file
+// after it is written: one its group or everyone can write without the
+// sticky bit, under which only an entry's owner may remove or rename it,
+// and one owned by an account other than root or the container's user,
+// whose owner may do as they like in it. Owner and mode come from ls -n,
+// whose long format POSIX fixes and BusyBox shares, rather than find,
+// whose options differ between them. -L judges a candidate that is a
+// link by the directory it leads to, where the file would go.
+//
+// An entry is created to find out whether the directory can be written,
+// because one can be marked writable on a filesystem mounted read-only.
 // The entry is a directory, because mkdir never follows a link: another
 // user of a shared directory cannot plant one at the name and have the
 // probe write through it. A relative directory is skipped, because a
 // command run in another working directory would find it somewhere else.
-const scratchProbeScript = `for d in "${TMPDIR:-}" /tmp /var/tmp /dev/shm /run "${HOME:-}"; do
+const scratchProbeScript = `name=$1
+user=$(id -u 2>/dev/null) || user=
+set -f
+for d in "${TMPDIR:-}" /tmp /var/tmp /dev/shm /run "${HOME:-}"; do
 	case "$d" in /*) ;; *) continue ;; esac
 	[ -d "$d" ] || continue
-	if mkdir "$d/.invoke-probe-$1" 2>/dev/null; then
-		rmdir "$d/.invoke-probe-$1"
+	set -- $(ls -ldnL "$d" 2>/dev/null)
+	[ "${3:-}" = 0 ] || { [ -n "$user" ] && [ "${3:-}" = "$user" ]; } || continue
+	case "${1:-}" in
+	?????w*|????????w*) case "$1" in ?????????[tT]*) ;; *) continue ;; esac ;;
+	esac
+	if mkdir "$d/.invoke-probe-$name" 2>/dev/null; then
+		rmdir "$d/.invoke-probe-$name"
 		printf '%s\n' "$d"
 		exit 0
 	fi
@@ -100,7 +119,12 @@ exit 1`
 // replaces the shell with the rest of its arguments. $$ is the shell's id
 // and exec hands it to the command, so the recorded id is the command's
 // own; see wrapCommand for why the daemon's view of it will not do.
-const wrapperScript = `echo $$ > "$1"; shift; exec "$@"`
+//
+// set -C makes the redirection create the file or fail, never write
+// through a link or into a file somebody else put at the name. The
+// option is the shell's alone and does not pass to the command exec
+// starts.
+const wrapperScript = `set -C; echo $$ > "$1"; shift; exec "$@"`
 
 // killScript delivers the signal named by $1 to the process whose id the
 // wrapper recorded in $2.
