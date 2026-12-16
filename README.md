@@ -252,7 +252,7 @@ made by `ssh.New` and never redialed. Once it is lost, every later call on
 it fails, and so does every retry, of a transfer as much as of a command.
 Make a new `Environment` to carry on. A transfer is safe to repeat on it; a
 command that was starting or running when the connection went may already
-have taken effect, even where the error is a `TransportError`. What a retry
+have taken effect, and its error says so. What a retry
 can get past over SSH is a failure the connection survived, such as a
 server refusing one more session. Docker's calls each reach the daemon for
 themselves, so a retry there can outlast a daemon that went away and came

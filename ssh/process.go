@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -138,14 +139,15 @@ func (e *Environment) launch(ctx context.Context, cmd invoke.Command, stdio invo
 	if err := session.Start(commandLine(cmd, prologue)); err != nil {
 		_ = session.Close()
 
-		// The delivery file was written for a command that never
-		// started, so nothing ahead will remove it.
+		// No command this side knows of will remove the delivery file. One
+		// the server started without saying so has read it already, or
+		// will find it gone and refuse to run.
 		if envFile != "" {
 			//nolint:contextcheck // Cleanup is detached by design; see removeRemoteFile.
 			e.removeRemoteFile(envFile)
 		}
 
-		return &invoke.TransportError{Op: "start", Err: err}
+		return classifyStartFailure(err)
 	}
 
 	p.session = session
@@ -307,6 +309,28 @@ func (p *process) sweepEnvFile() {
 	}
 
 	p.env.removeRemoteFile(p.envFile)
+}
+
+// classifyStartFailure sorts a failed request to run a command by whether
+// the command can have started.
+//
+// A refusal is the server's answer, so the command did not run, and asking
+// again cannot run it twice: that stays a TransportError. Anything else
+// means the answer never came. The server had the request by then and may
+// have started the command, so it is never a TransportError, which a retry
+// would act on by running the command a second time.
+//
+// The library reports a refusal only in a message naming the command
+// line, which can carry environment values, so that message is replaced.
+func classifyStartFailure(err error) error {
+	msg := err.Error()
+
+	if strings.HasPrefix(msg, "ssh: command ") && strings.HasSuffix(msg, " failed") {
+		return &invoke.TransportError{Op: "start", Err: errors.New("the server refused to run the command")}
+	}
+
+	return fmt.Errorf("ssh: start: the connection failed before the server confirmed the command started, "+
+		"so it may or may not be running: %w", err)
 }
 
 // abandon ends a command that started after its caller stopped waiting

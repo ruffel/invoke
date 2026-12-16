@@ -111,6 +111,7 @@ type testServer struct {
 	release      chan struct{}
 	heldEnded    chan struct{}
 	heldOnce     sync.Once
+	held         atomic.Bool
 
 	// refuseForwarding declines every direct-tcpip channel, as a server
 	// with AllowTcpForwarding no does.
@@ -330,6 +331,11 @@ func withHeldCommands() serverOption {
 		s.release = make(chan struct{})
 		s.heldEnded = make(chan struct{})
 	}
+}
+
+// commandHeld reports whether a request to run a command is being held.
+func (s *testServer) commandHeld() bool {
+	return s.held.Load()
 }
 
 // withHeldCommandsNeverRun is withHeldCommands, except that the command is
@@ -676,6 +682,8 @@ func (s *testServer) holdingCommands(requests <-chan *ssh.Request) <-chan *ssh.R
 
 				continue
 			}
+
+			s.held.Store(true)
 
 			held.Go(func() {
 				<-s.release

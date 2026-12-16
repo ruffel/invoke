@@ -544,3 +544,51 @@ func TestUndeliveredSignalIsNotSupported(t *testing.T) {
 
 	assert.ErrorIs(t, proc.Signal(invoke.SIGTERM), invoke.ErrNotSupported)
 }
+
+// TestALostStartReplyIsNotRetryable checks a connection lost while Start
+// waits for the server to confirm the command is not reported as a
+// TransportError, the one failure a retry acts on.
+//
+// The server has the request by then and may have started the command,
+// and nothing on this side can tell whether it did. Retrying would run it
+// a second time. The server here holds the reply, so the connection is
+// certain to go while Start is waiting for it.
+func TestALostStartReplyIsNotRetryable(t *testing.T) {
+	t.Parallel()
+
+	srv := startTestServer(t, withHeldCommands())
+	t.Cleanup(func() { close(srv.release) })
+
+	env := dialServer(t, srv)
+
+	started := make(chan error, 1)
+
+	go func() {
+		proc, err := env.Start(t.Context(), invoke.New("sleep", "30"), invoke.IO{})
+		if err == nil {
+			_ = proc.Close()
+		}
+
+		started <- err
+	}()
+
+	require.Eventually(t, func() bool { return srv.commandHeld() }, 5*time.Second, 5*time.Millisecond,
+		"the server never received the request to run the command")
+
+	srv.sever()
+
+	var err error
+
+	select {
+	case err = <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Start did not return after the connection was lost")
+	}
+
+	require.Error(t, err, "Start cannot succeed on a connection lost before the command was confirmed")
+
+	var transportErr *invoke.TransportError
+
+	assert.NotErrorAs(t, err, &transportErr, "the command may have started, so the failure must not be retryable")
+	assert.ErrorContains(t, err, "may or may not", "the error must say the outcome is unknown")
+}
