@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -92,6 +93,15 @@ type testServer struct {
 	// reports it failed, as a write that ran out of room part way through
 	// does: something is on disk, and the client was told it failed.
 	failEnvWrites bool
+
+	// loginEnv is added to the environment of every command the server
+	// runs, as a login's own settings are, whether or not the client
+	// asked for anything.
+	loginEnv []string
+
+	// noScratch answers the probe for a writable directory as a host
+	// with none would.
+	noScratch bool
 
 	// blackholed, once set, stops the server answering global requests
 	// while keeping every connection open — a link that silently died.
@@ -234,6 +244,20 @@ func (s *testServer) recordedExecs() []string {
 	return append([]string(nil), s.execLines...)
 }
 
+// probesRun counts the probes for a writable directory the server has
+// been asked to run.
+func (s *testServer) probesRun() int {
+	n := 0
+
+	for _, line := range s.recordedExecs() {
+		if strings.Contains(line, scratchProbeEntry) {
+			n++
+		}
+	}
+
+	return n
+}
+
 // serverOption configures a test server before it starts listening.
 type serverOption func(*testServer)
 
@@ -297,6 +321,18 @@ func withRefusedEnvCommandExec() serverOption {
 // after letting it write.
 func withFailedEnvWrites() serverOption {
 	return func(s *testServer) { s.failEnvWrites = true }
+}
+
+// withLoginEnv sets KEY=VALUE pairs in every command's environment, as a
+// login's own settings would, such as a TMPDIR of its own.
+func withLoginEnv(pairs ...string) serverOption {
+	return func(s *testServer) { s.loginEnv = append(s.loginEnv, pairs...) }
+}
+
+// withNoScratch answers the probe for a writable directory as a host on
+// which every candidate is read-only would.
+func withNoScratch() serverOption {
+	return func(s *testServer) { s.noScratch = true }
 }
 
 func withExtraHostKey(signer ssh.Signer) serverOption {
@@ -734,7 +770,7 @@ func (s *testServer) handleSession(channel ssh.Channel, requests <-chan *ssh.Req
 			// Only the command-carrying exec is refused: its prologue
 			// starts with the readability guard. The write and any
 			// cleanup pass, so the orphan is the fix's to remove.
-			if s.refuseEnvCommandExec && strings.Contains(line, envFilePrefix) && strings.Contains(line, "[ -r ") {
+			if s.refuseEnvCommandExec && namesEnvFile(line) && strings.Contains(line, "[ -r ") {
 				reply(req, false)
 
 				continue
@@ -893,8 +929,11 @@ func (s *testServer) stagedLine(line string) string {
 		// staged.
 		return "echo " + s.unameOutput
 
-	case s.failEnvWrites && strings.Contains(line, "cat > '"+envFilePrefix):
+	case s.failEnvWrites && strings.Contains(line, "cat > '") && namesEnvFile(line):
 		return line + "; exit 1"
+
+	case s.noScratch && strings.Contains(line, scratchProbeEntry):
+		return "exit 1"
 
 	default:
 		return line
@@ -908,7 +947,7 @@ func (s *testServer) runExec(channel ssh.Channel, state *sessionState, command s
 
 	cmd := exec.Command("/bin/sh", "-c", command) //nolint:noctx // Test server runs the requested command; lifetime is the session.
 
-	cmd.Env = append(os.Environ(), state.env...)
+	cmd.Env = append(append(os.Environ(), s.loginEnv...), state.env...)
 
 	if state.pty {
 		s.runExecWithPTY(channel, state, cmd)
@@ -1088,16 +1127,77 @@ func readString(b []byte) (string, []byte) {
 	return string(b[4 : 4+n]), b[4+n:]
 }
 
-// envFilePrefix is the prefix every delivery file's path carries.
-const envFilePrefix = "/tmp/.invoke-env-"
+// scratchProbeEntry is in the name of the entry the probe for a writable
+// directory creates, and so in its command line.
+const scratchProbeEntry = "/.invoke-probe-"
 
-// envFilePattern matches a delivery file's path inside a command line.
-var envFilePattern = regexp.MustCompile(`/tmp/\.invoke-env-[A-Za-z0-9]+`)
+// envFileName matches the name of a delivery file, without its directory.
+var envFileName = regexp.MustCompile(`^\.invoke-env-[A-Za-z0-9]+$`)
+
+// envFilesNamedIn returns the delivery files a command line names, in
+// whichever directory the probe chose. The paths are read back out of
+// their quoting, so a directory with spaces or quotes in its name comes
+// back whole.
+func envFilesNamedIn(line string) []string {
+	var files []string
+
+	for _, word := range quotedWords(line) {
+		if strings.HasPrefix(word, "/") && envFileName.MatchString(path.Base(word)) {
+			files = append(files, word)
+		}
+	}
+
+	return files
+}
+
+// namesEnvFile reports whether a command line names a delivery file.
+func namesEnvFile(line string) bool {
+	return len(envFilesNamedIn(line)) > 0
+}
+
+// quotedWords decodes every argument a command line carries in the form
+// quoteArg gives it: single-quoted runs, joined by \' for each quote the
+// argument holds.
+func quotedWords(line string) []string {
+	var words []string
+
+	for i := 0; i < len(line); {
+		if line[i] != '\'' {
+			i++
+
+			continue
+		}
+
+		var word strings.Builder
+
+		for i < len(line) && line[i] == '\'' {
+			end := strings.IndexByte(line[i+1:], '\'')
+			if end < 0 {
+				return words
+			}
+
+			word.WriteString(line[i+1 : i+1+end])
+			i += end + 2
+
+			if !strings.HasPrefix(line[i:], `\'`) {
+				break
+			}
+
+			word.WriteByte('\'')
+
+			i += 2
+		}
+
+		words = append(words, word.String())
+	}
+
+	return words
+}
 
 // removeEnvFilesNamedIn deletes every delivery file a command line
 // names, standing in for a tmp cleaner racing the shell.
 func removeEnvFilesNamedIn(line string) {
-	for _, path := range envFilePattern.FindAllString(line, -1) {
+	for _, path := range envFilesNamedIn(line) {
 		_ = os.Remove(path)
 	}
 }

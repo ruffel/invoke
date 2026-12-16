@@ -47,6 +47,9 @@ type Environment struct {
 	// when probing is disabled.
 	keepAlive *keepAlive
 
+	// scratch is where delivery files go, once a command needed one.
+	scratch scratchCache
+
 	// life is what Close ends: the commands still running and the
 	// transfers in flight.
 	life *lifetime.Lifetime

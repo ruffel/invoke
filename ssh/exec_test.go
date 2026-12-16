@@ -292,14 +292,27 @@ func deliveredEnvFile(t *testing.T, srv *testServer) string {
 	t.Helper()
 
 	for _, line := range srv.recordedExecs() {
-		if m := envFilePattern.FindString(line); m != "" {
-			return m
+		if files := envFilesNamedIn(line); len(files) > 0 {
+			return files[0]
 		}
 	}
 
 	t.Fatal("no delivery file appears in the recorded execs")
 
 	return ""
+}
+
+// TestEnvFilesNamedInReadsQuotedPaths checks the helper the file-route
+// tests rely on recovers a delivery file's path from its quoting whole,
+// spaces and quotes included, and passes over the guard's marker.
+func TestEnvFilesNamedInReadsQuotedPaths(t *testing.T) {
+	t.Parallel()
+
+	line := `[ -r '/tmp/it'\''s here/.invoke-env-ABC' ] || { true >'/tmp/it'\''s here/.invoke-env-ABC.undelivered'; }; ` +
+		`printf '%s\n' x; exec 'printenv' 'TOKEN'`
+
+	assert.Equal(t, []string{"/tmp/it's here/.invoke-env-ABC"}, envFilesNamedIn(line))
+	assert.Empty(t, envFilesNamedIn("exec 'printenv' 'TOKEN'"))
 }
 
 // TestFileEnvRouteDeliversAndCleansUp runs the file-based delivery route
@@ -486,7 +499,7 @@ func TestFileEnvIsRemovedWhenTheCommandCannotStart(t *testing.T) {
 
 	_, statErr := os.Stat(deliveredEnvFile(t, srv))
 	assert.True(t, os.IsNotExist(statErr),
-		"values the caller deemed too sensitive for an argv must not persist in /tmp")
+		"values the caller deemed too sensitive for an argv must not persist on disk")
 }
 
 // TestFileEnvIsRemovedWhenItsWriteFails checks a delivery file whose write
@@ -511,7 +524,122 @@ func TestFileEnvIsRemovedWhenItsWriteFails(t *testing.T) {
 
 	_, statErr := os.Stat(deliveredEnvFile(t, srv))
 	assert.True(t, os.IsNotExist(statErr),
-		"values the caller deemed too sensitive for an argv must not persist in /tmp")
+		"values the caller deemed too sensitive for an argv must not persist on disk")
+}
+
+// TestFileEnvRouteWritesInTheLoginsTMPDIR checks the delivery file goes
+// where the login says temporary files go, rather than to a /tmp that is
+// assumed, and that the directory is found once for every command. A
+// TMPDIR whose name the shell would split or unquote is used as named.
+func TestFileEnvRouteWritesInTheLoginsTMPDIR(t *testing.T) {
+	t.Parallel()
+
+	for name, dirName := range map[string]string{
+		"plain":        "",
+		"with a space": "with space",
+		"with a quote": "it's",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			tmpdir := t.TempDir()
+			if dirName != "" {
+				tmpdir = filepath.Join(tmpdir, dirName)
+				require.NoError(t, os.Mkdir(tmpdir, 0o700))
+			}
+
+			srv := startTestServer(t, withRefusedEnv(), withLoginEnv("TMPDIR="+tmpdir))
+			env := dialServer(t, srv)
+
+			for _, secret := range []string{"first-value", "second-value"} {
+				cmd := invoke.New("printenv", "TOKEN")
+				cmd.Env = []string{"TOKEN=" + secret}
+
+				out, result, err := runOutput(t, env, cmd)
+				require.NoError(t, err)
+				require.Equal(t, 0, result.ExitCode, "the variable did not reach the command")
+				assert.Equal(t, secret, strings.TrimSpace(out), "the variable did not reach the command")
+			}
+
+			assert.Equal(t, tmpdir, filepath.Dir(deliveredEnvFile(t, srv)),
+				"the delivery file was not written in TMPDIR")
+			assert.Equal(t, 1, srv.probesRun(), "the directory must be found once, not for every command")
+
+			entries, err := os.ReadDir(tmpdir)
+			require.NoError(t, err)
+			assert.Empty(t, entries, "the route left something behind in TMPDIR")
+		})
+	}
+}
+
+// TestFileEnvRouteSkipsATMPDIRItCannotUse checks a TMPDIR the file cannot
+// go in is passed over for the next candidate, rather than failing the
+// command or writing somewhere a command elsewhere would not look.
+func TestFileEnvRouteSkipsATMPDIRItCannotUse(t *testing.T) {
+	t.Parallel()
+
+	for name, tmpdir := range map[string]string{
+		"missing":  filepath.Join(t.TempDir(), "missing"),
+		"relative": "relative-tmp",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			srv := startTestServer(t, withRefusedEnv(), withLoginEnv("TMPDIR="+tmpdir))
+			env := dialServer(t, srv)
+
+			cmd := invoke.New("printenv", "TOKEN")
+			cmd.Env = []string{"TOKEN=delivered"}
+
+			out, _, err := runOutput(t, env, cmd)
+			require.NoError(t, err)
+			assert.Equal(t, "delivered", strings.TrimSpace(out), "the variable did not reach the command")
+
+			file := deliveredEnvFile(t, srv)
+			assert.True(t, filepath.IsAbs(file), "the delivery file %q is not at an absolute path", file)
+			assert.NotEqual(t, tmpdir, filepath.Dir(file), "the delivery file went in a TMPDIR it cannot use")
+		})
+	}
+}
+
+// TestFileEnvRouteFailsWithoutAWritableDirectory checks a host with
+// nowhere to write the delivery file refuses the command, rather than run
+// it without the variables it was given, and says what to do instead.
+func TestFileEnvRouteFailsWithoutAWritableDirectory(t *testing.T) {
+	t.Parallel()
+
+	srv := startTestServer(t, withRefusedEnv(), withNoScratch())
+	env := dialServer(t, srv)
+
+	ran := filepath.Join(t.TempDir(), "ran")
+
+	cmd := invoke.New("touch", ran)
+	cmd.Env = []string{"TOKEN=undeliverable"}
+
+	for range 2 {
+		proc, err := env.Start(t.Context(), cmd, invoke.IO{})
+		if err == nil {
+			_ = proc.Close()
+
+			require.Fail(t, "there is nowhere to deliver the variables; Start cannot have succeeded")
+		}
+
+		assert.ErrorContains(t, err, "TOKEN", "the error must name the variables left undelivered")
+		assert.ErrorContains(t, err, "WithCommandLineEnv", "the error must say what to do instead")
+
+		var transportErr *invoke.TransportError
+
+		assert.NotErrorAs(t, err, &transportErr, "a host with nowhere to write will not have somewhere on a retry")
+	}
+
+	_, statErr := os.Stat(ran)
+	assert.True(t, os.IsNotExist(statErr), "the command ran without its environment")
+
+	for _, line := range srv.recordedExecs() {
+		assert.NotContains(t, line, "cat > '", "a delivery file was written with nowhere to write it")
+	}
+
+	assert.Equal(t, 2, srv.probesRun(), "a failed probe must not be remembered")
 }
 
 // TestTeardownKillSurvivesADroppedSignal checks that Close and
