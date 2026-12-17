@@ -50,6 +50,40 @@ func TestExitErrorMessage(t *testing.T) {
 	}
 }
 
+func TestExitErrorStatusLeavesTheNameOut(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		err  *invoke.ExitError
+		want string
+	}{
+		{
+			name: "non-zero exit",
+			err:  &invoke.ExitError{Code: 3, Path: "git"},
+			want: "process exited with code 3",
+		},
+		{
+			name: "signal termination",
+			err:  &invoke.ExitError{Code: -1, Signal: invoke.SIGKILL, Path: "git"},
+			want: "process terminated by signal KILL",
+		},
+		{
+			name: "unnamed",
+			err:  &invoke.ExitError{Code: 3},
+			want: "process exited with code 3",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			assert.Equal(t, tt.want, tt.err.Status())
+		})
+	}
+}
+
 func TestExitErrorExtractionThroughWrapping(t *testing.T) {
 	t.Parallel()
 

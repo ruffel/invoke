@@ -33,6 +33,16 @@ type Command struct {
 	// Dir is the working directory on the target. Empty means the
 	// provider's default for the target.
 	Dir string
+
+	// Name is what the command is called when it fails: the [Executor]
+	// puts it where an [ExitError] would otherwise name the executable.
+	// Empty means Path. Set it where the executable says nothing about
+	// the work, as sh does for a script run with [Shell]. It changes
+	// nothing about how the command runs, and providers ignore it.
+	//
+	// A name travels wherever the error does, so keep out of it anything
+	// the command line holds that should not be logged.
+	Name string
 }
 
 // New returns a Command that runs path with args.
@@ -45,6 +55,10 @@ func New(path string, args ...string) Command {
 //
 // The script is passed to the shell verbatim: it is code, and callers are
 // responsible for quoting anything interpolated into it.
+//
+// A script that fails is reported under the shell's name, sh, which is
+// the executable that ran. Set [Command.Name] to say what the script was
+// for.
 func Shell(script string) Command {
 	return Command{Path: "sh", Args: []string{"-c", script}}
 }
