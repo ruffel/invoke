@@ -220,6 +220,28 @@ if errors.Is(err, context.DeadlineExceeded) {
 }
 ```
 
+`invoke.WithTimeout` is a limit on the command instead of the context, and
+its error says so. It carries the limit, and is never what a canceled
+context or a deadline of the context's own produces:
+
+```go
+_, err := invoke.Run(ctx, env, invoke.New("./migrate"), invoke.IO{},
+	invoke.WithTimeout(5*time.Minute))
+
+var timeout *invoke.TimeoutError
+
+switch {
+case errors.As(err, &timeout):
+	// ./migrate: timed out after 5m0s
+case errors.Is(err, context.Canceled):
+	// the operator pressed Ctrl-C
+}
+```
+
+Under `WithRetry` each attempt gets the whole limit, which a context
+deadline cannot express, and an attempt that runs out of time is not
+retried. Transfers are not limited by it.
+
 To signal a command and let it shut down by itself, start it and keep the
 handle:
 

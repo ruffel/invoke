@@ -1,8 +1,10 @@
 package invoke
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"time"
 )
 
 // The error taxonomy distinguishes three families of failure, and every
@@ -14,8 +16,8 @@ import (
 //     lost, daemon unreachable): [TransportError]. The only retryable
 //     family.
 //   - The command could not run for a deterministic reason, or the caller
-//     stopped it: errors wrapping the sentinels below, or the context's
-//     own error. Terminal.
+//     stopped it: errors wrapping the sentinels below, the context's own
+//     error, or a [TimeoutError] for a limit the caller set. Terminal.
 //
 // Anything unclassified is treated as terminal: retrying is the behavior
 // that must be earned by explicit classification, not the default.
@@ -93,6 +95,37 @@ func (e *ExitError) Status() string {
 	}
 
 	return fmt.Sprintf("process exited with code %d", e.Code)
+}
+
+// TimeoutError reports that a command was stopped because it outlasted
+// the limit [WithTimeout] gave it.
+//
+// It is terminal, like [ExitError]: the command started and may have
+// taken effect. It matches [context.DeadlineExceeded] under errors.Is, as
+// a context that timed out would, but is only ever the limit's doing. A
+// deadline or a cancellation on the caller's own context is reported as
+// the context's error and is never a TimeoutError.
+type TimeoutError struct {
+	// Limit is the time the command was allowed.
+	Limit time.Duration
+
+	// Path names the command, as [ExitError.Path] does.
+	Path string
+}
+
+// Error says how long the command was given, led by Path when it is set.
+func (e *TimeoutError) Error() string {
+	msg := fmt.Sprintf("timed out after %s", e.Limit)
+	if e.Path != "" {
+		return e.Path + ": " + msg
+	}
+
+	return msg
+}
+
+// Is reports that a TimeoutError matches [context.DeadlineExceeded].
+func (e *TimeoutError) Is(target error) bool {
+	return target == context.DeadlineExceeded
 }
 
 // TransportError reports that the transport to the target failed, leaving
