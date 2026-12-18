@@ -31,6 +31,7 @@ type defects struct {
 	truncateOutput bool // forward only the first 64 KiB of stdout
 	garbleOutput   bool // prepend garbage to stdout
 	mergeStreams   bool // route stderr into stdout
+	splitWriter    bool // write one writer given as both streams from two places
 	swallowStdin   bool // drop the caller's Stdin entirely
 	stdinNeverEOF  bool // replace nil Stdin with a never-ending reader
 
@@ -744,6 +745,10 @@ func (m *misbehaveEnv) mutateTransferConfig(cfg invoke.TransferConfig) invoke.Tr
 }
 
 func (m *misbehaveEnv) mutateStdio(stdio invoke.IO) invoke.IO {
+	if m.d.splitWriter {
+		stdio = splitSharedWriter(stdio)
+	}
+
 	if m.d.swallowStdin {
 		stdio.Stdin = nil
 	}
@@ -997,6 +1002,22 @@ func (g *garbleWriter) Write(p []byte) (int, error) {
 	return g.w.Write(p)
 }
 
+// splitSharedWriter makes one writer given as both streams two writers
+// to the provider, which then copies each on a goroutine of its own.
+func splitSharedWriter(stdio invoke.IO) invoke.IO {
+	if stdio.Stdout != nil && stdio.Stdout == stdio.Stderr {
+		stdio.Stdout = &passWriter{w: stdio.Stdout}
+		stdio.Stderr = &passWriter{w: stdio.Stderr}
+	}
+
+	return stdio
+}
+
+// passWriter forwards every write, and is a writer of its own.
+type passWriter struct{ w io.Writer }
+
+func (p *passWriter) Write(b []byte) (int, error) { return p.w.Write(b) }
+
 // limitWriter forwards at most limit bytes and silently drops the rest.
 type limitWriter struct {
 	w       io.Writer
@@ -1042,6 +1063,7 @@ func defectCatalog() []defectCase {
 		{name: "stdin never EOF", contract: "core/nil-stdin-is-eof", defects: defects{stdinNeverEOF: true}},
 		{name: "swallowed stdin", contract: "core/stdin-is-delivered", defects: defects{swallowStdin: true}},
 		{name: "truncated large output", contract: "core/large-output-is-complete", defects: defects{truncateOutput: true}},
+		{name: "split shared writer", contract: "core/one-writer-takes-both-streams", defects: defects{splitWriter: true}},
 		{name: "truncated large stdin", contract: "core/large-stdin-is-delivered", defects: defects{truncateStdin: true}},
 		{name: "dropped env", contract: "core/env-overlays-base", defects: defects{dropEnv: true}},
 		{name: "first-wins env", contract: "core/env-override-wins", defects: defects{reverseEnv: true}},

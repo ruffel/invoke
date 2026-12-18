@@ -30,6 +30,10 @@ type IO struct {
 	// unconditionally. Ignored when TTY is set: a pseudo-terminal merges
 	// standard error into standard output.
 	//
+	// One writer may be given as both Stdout and Stderr. It receives the
+	// two streams one write at a time, so a
+	// plain buffer is safe to share.
+	//
 	// A writer that fails does not hang Wait or rewrite the command's
 	// outcome: a command that failed still reports its [ExitError], and
 	// one that succeeded reports exit 0 with the writer's error. The

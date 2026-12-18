@@ -81,10 +81,14 @@ func (e *Environment) Start(ctx context.Context, cmd invoke.Command, stdio invok
 		stderr = nil
 	}
 
+	// The session copies each stream on a goroutine of its own, so one
+	// writer given as both has to take them one write at a time.
+	stdout, stderrSink := output.Pair(stdio.Stdout, stderr)
+
 	p := &process{
 		env:    e,
-		stdout: output.NewSink(stdio.Stdout),
-		stderr: output.NewSink(stderr),
+		stdout: stdout,
+		stderr: stderrSink,
 		ctxErr: ctx.Err,
 		done:   make(chan struct{}),
 	}

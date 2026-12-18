@@ -3,8 +3,11 @@ package invoketest
 import (
 	"bytes"
 	"crypto/rand"
+	"errors"
 	"path"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/ruffel/invoke"
@@ -29,6 +32,7 @@ func coreContracts() []TestCase {
 		coreStdinIsDelivered(),
 		coreLargeStdinIsDelivered(),
 		coreLargeOutputIsComplete(),
+		coreOneWriterTakesBothStreams(),
 		coreEnvOverlaysBase(),
 		coreEnvOverrideWins(),
 		coreEnvPathResolvesCommand(),
@@ -307,6 +311,63 @@ func coreLargeOutputIsComplete() TestCase {
 			assert.Len(t, stderr, largeStderrBytes, "stderr carried the wrong number of bytes")
 		},
 	}
+}
+
+func coreOneWriterTakesBothStreams() TestCase {
+	return TestCase{
+		Category: CategoryCore,
+		Name:     "one-writer-takes-both-streams",
+		Description: "One writer given as both Stdout and Stderr receives the two streams one write " +
+			"at a time, and all of both",
+		Run: func(t T, env invoke.Environment) {
+			// Both streams are written at once, and for long enough that
+			// a provider copying each on its own is caught in the act.
+			script := "dd if=/dev/zero bs=1024 count=256 2>/dev/null & " +
+				"dd if=/dev/zero bs=1024 count=256 1>&2 2>/dev/null; wait"
+
+			both := &exclusiveWriter{}
+
+			proc, err := env.Start(t.Context(), invoke.Shell(script), invoke.IO{Stdout: both, Stderr: both})
+			if errors.Is(err, invoke.ErrNotSupported) {
+				t.Skipf("target cannot write both streams at once: %v", err)
+			}
+
+			require.NoError(t, err, "Start")
+
+			outcome := waitOrTimeout(t, proc)
+			require.NoError(t, outcome.err, "the command writing both streams failed")
+
+			assert.False(t, both.overlapped.Load(),
+				"the writer was written from two places at once, which a plain buffer does not survive")
+			assert.Equal(t, 2*largeOutputBytes, both.buf.Len(), "the writer was given the wrong number of bytes")
+		},
+	}
+}
+
+// exclusiveWriter is a buffer that notices a Write arriving while another
+// is still in progress. It is safe to write that way, so the contract
+// reports the fault rather than suffering it.
+type exclusiveWriter struct {
+	mu         sync.Mutex
+	buf        bytes.Buffer
+	overlapped atomic.Bool
+}
+
+// exclusiveWriterHold is how long each Write is held.
+const exclusiveWriterHold = 50 * time.Microsecond
+
+func (w *exclusiveWriter) Write(p []byte) (int, error) {
+	if !w.mu.TryLock() {
+		w.overlapped.Store(true)
+		w.mu.Lock()
+	}
+
+	defer w.mu.Unlock()
+
+	// Held a moment, so a second writer has the time to arrive.
+	time.Sleep(exclusiveWriterHold)
+
+	return w.buf.Write(p)
 }
 
 func coreEnvOverlaysBase() TestCase {

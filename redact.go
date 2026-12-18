@@ -5,6 +5,8 @@ import (
 	"io"
 	"slices"
 	"sync"
+
+	"github.com/ruffel/invoke/internal/output"
 )
 
 // redactedMark stands in a command's output for a secret that was there.
@@ -58,7 +60,7 @@ func WithRedact(secrets ...string) Option {
 // turn. It is applied to the caller's own writers, before anything else
 // wraps them and hides that they are one.
 func (c execConfig) serialIO(stdio IO) IO {
-	if len(c.secrets) == 0 || stdio.Stdout == nil || !sameWriter(stdio.Stdout, stdio.Stderr) {
+	if len(c.secrets) == 0 || stdio.Stdout == nil || !output.Same(stdio.Stdout, stdio.Stderr) {
 		return stdio
 	}
 
