@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -188,6 +189,11 @@ func (e *Executor) Text(ctx context.Context, cmd Command, opts ...Option) (strin
 // has returned before Lines does. The command's output is not read while
 // onLine runs, so it must not block indefinitely.
 //
+// A panic in onLine stops the command and is raised again from Lines, on
+// the caller's goroutine, where it can be recovered. A test that ends
+// itself from onLine, as require does, ends the goroutine that called
+// Lines.
+//
 // A single line longer than 1 MiB fails the stream: the command is
 // stopped, and the error wraps [bufio.ErrTooLong].
 func (e *Executor) Lines(ctx context.Context, cmd Command, onLine func(string), opts ...Option) (Result, error) {
@@ -305,27 +311,7 @@ func (e *Executor) streamOnce(ctx context.Context, cfg execConfig, cmd Command, 
 
 	pr, pw := io.Pipe()
 
-	scanErr := make(chan error, 1)
-
-	go func() {
-		scanner := bufio.NewScanner(pr)
-		scanner.Buffer(make([]byte, lineScannerStart), lineScannerMax)
-
-		for scanner.Scan() {
-			onLine(scanner.Text())
-		}
-
-		if err := scanner.Err(); err != nil {
-			// Fail the writer rather than block it, for a provider that
-			// is writing from somewhere cancellation does not reach,
-			// then stop the command for one that is not.
-			_ = pr.CloseWithError(err)
-
-			cancel()
-		}
-
-		scanErr <- scanner.Err()
-	}()
+	scanned := scanLines(pr, onLine, cancel)
 
 	tw := &tailWriter{max: maxStderrTail}
 
@@ -338,7 +324,7 @@ func (e *Executor) streamOnce(ctx context.Context, cfg execConfig, cmd Command, 
 		_ = pw.Close()
 		_ = pr.Close()
 
-		<-scanErr
+		(<-scanned).broke.resume()
 
 		return Result{}, err
 	}
@@ -354,8 +340,14 @@ func (e *Executor) streamOnce(ctx context.Context, cfg execConfig, cmd Command, 
 
 	// Closing the write end signals EOF to the scanner; then drain it.
 	_ = pw.Close()
-	sErr := <-scanErr
+	end := <-scanned
 	_ = pr.Close()
+
+	// The command has been stopped and waited for, so nothing is left
+	// running behind a caller who is about to unwind.
+	end.broke.resume()
+
+	sErr := end.err
 
 	// A failed stream comes first: it is why the command was stopped, so
 	// whatever Wait reports after that is its consequence.
@@ -369,6 +361,98 @@ func (e *Executor) streamOnce(ctx context.Context, cfg execConfig, cmd Command, 
 	default:
 		return res, nil
 	}
+}
+
+// scanEnd is how reading a command's lines ended.
+type scanEnd struct {
+	// err is the stream's failure, or nil when it was read to its end.
+	err error
+
+	// broke is set when onLine did not return: it panicked, or ended
+	// its goroutine as a failing test's FailNow does. The caller is owed
+	// the same ending.
+	broke *brokenCallback
+}
+
+// scanLines reads pr on a goroutine of its own, calling onLine for each
+// line, and reports how that ended. A stream that fails, or a callback
+// that does not return, fails the writer and calls stop.
+func scanLines(pr *io.PipeReader, onLine func(string), stop func()) <-chan scanEnd {
+	ended := make(chan scanEnd, 1)
+
+	go func() {
+		returned := false
+
+		defer func() {
+			if returned {
+				return
+			}
+
+			broke := &brokenCallback{panicked: recover()}
+
+			// Nothing reads the stream now. Fail the writer and stop
+			// the command, as for a stream that failed, and let the
+			// caller go.
+			_ = pr.CloseWithError(errCallbackBroke)
+
+			stop()
+
+			ended <- scanEnd{err: errCallbackBroke, broke: broke}
+		}()
+
+		scanner := bufio.NewScanner(pr)
+		scanner.Buffer(make([]byte, lineScannerStart), lineScannerMax)
+
+		for scanner.Scan() {
+			onLine(scanner.Text())
+		}
+
+		if err := scanner.Err(); err != nil {
+			// Fail the writer rather than block it, for a provider that
+			// is writing from somewhere cancellation does not reach,
+			// then stop the command for one that is not.
+			_ = pr.CloseWithError(err)
+
+			stop()
+		}
+
+		returned = true
+
+		ended <- scanEnd{err: scanner.Err()}
+	}()
+
+	return ended
+}
+
+// errCallbackBroke fails the stream when onLine did not return. It is
+// never returned: the caller gets what onLine did instead.
+var errCallbackBroke = errors.New("invoke: the line callback did not return")
+
+// brokenCallback records how a call to onLine ended without returning.
+type brokenCallback struct {
+	// panicked is the value it panicked with, or nil when it ended its
+	// goroutine instead.
+	panicked any
+}
+
+// resume ends the calling goroutine the way onLine ended the one it ran
+// on. A nil receiver, for a callback that always returned, does nothing.
+//
+// onLine runs on a goroutine of its own, so that a provider writing
+// output before Start returns has somewhere to write it. Left there, a
+// panic in it would bring the program down past any recover of the
+// caller's, and a test ending itself from it would end the wrong
+// goroutine and leave Lines waiting for ever.
+func (b *brokenCallback) resume() {
+	if b == nil {
+		return
+	}
+
+	if b.panicked != nil {
+		panic(b.panicked)
+	}
+
+	runtime.Goexit()
 }
 
 // attachStderrTail copies the retained stderr tail onto an [ExitError]
