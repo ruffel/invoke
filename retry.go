@@ -94,9 +94,10 @@ func terminal(err error) bool {
 	var (
 		exitErr *ExitError
 		refused *refusedOutputError
+		timeout *TimeoutError
 	)
 
-	if errors.As(err, &exitErr) || errors.As(err, &refused) {
+	if errors.As(err, &exitErr) || errors.As(err, &refused) || errors.As(err, &timeout) {
 		return true
 	}
 

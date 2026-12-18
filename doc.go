@@ -38,6 +38,8 @@
 //   - [ErrClosed] — the process or environment was closed.
 //   - The context's own error, matching ctx.Err() — the caller canceled
 //     it.
+//   - [TimeoutError] — it outlasted the limit [WithTimeout] set, and was
+//     stopped.
 //   - [ErrNotSupported] — the target cannot do what was asked.
 //
 // Anything a provider cannot classify stays an ordinary error, and

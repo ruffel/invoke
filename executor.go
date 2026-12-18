@@ -9,6 +9,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"time"
 )
 
 const (
@@ -107,7 +108,9 @@ func (e *Executor) Run(ctx context.Context, cmd Command, stdio IO, opts ...Optio
 			attemptIO.Stderr = watch.wrap(attemptIO.Stderr)
 		}
 
-		res, err := e.once(ctx, cmd, attemptIO)
+		res, err := limited(ctx, cfg.timeout, name, func(ctx context.Context) (Result, error) {
+			return e.once(ctx, cmd, attemptIO)
+		})
 		attachStderrTail(err, tw)
 
 		if err != nil && watch.refused() {
@@ -184,7 +187,9 @@ func (e *Executor) Lines(ctx context.Context, cmd Command, onLine func(string), 
 	cmd = applySudo(cfg, cmd)
 
 	res, err := e.runWithRetry(ctx, cfg, func(int) (Result, error) {
-		return e.streamOnce(ctx, cmd, onLine)
+		return limited(ctx, cfg.timeout, name, func(ctx context.Context) (Result, error) {
+			return e.streamOnce(ctx, cmd, onLine)
+		})
 	})
 
 	return res, nameCommand(err, name)
@@ -222,6 +227,39 @@ func (e *Executor) configFor(opts []Option) (execConfig, error) {
 	}
 
 	return cfg, nil
+}
+
+// limited runs one attempt under the time limit [WithTimeout] set, and
+// reports an attempt the limit stopped as a [TimeoutError] naming the
+// command. With no limit it runs the attempt under ctx as given.
+//
+// The limit is told from the caller's own context by its cause. Both end
+// an attempt with an error matching [context.DeadlineExceeded], but only
+// a context the limit ended has this attempt's TimeoutError as its cause.
+// A caller's deadline that fires first leaves its own cause there, and
+// the attempt's error is returned as it came.
+//
+// An attempt that failed some other way is left alone even when the limit
+// has since passed: a command that exited just inside it has an exit
+// status, and that is the outcome to report.
+func limited(
+	ctx context.Context, limit time.Duration, name string, attempt func(context.Context) (Result, error),
+) (Result, error) {
+	if limit <= 0 {
+		return attempt(ctx)
+	}
+
+	timeout := &TimeoutError{Limit: limit, Path: name}
+
+	ctx, cancel := context.WithTimeoutCause(ctx, limit, timeout)
+	defer cancel()
+
+	res, err := attempt(ctx)
+	if err != nil && errors.Is(err, context.DeadlineExceeded) && errors.Is(context.Cause(ctx), timeout) {
+		return res, timeout
+	}
+
+	return res, err
 }
 
 // once starts cmd, waits for it, and releases the process handle.
