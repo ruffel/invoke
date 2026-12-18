@@ -329,8 +329,11 @@ command that was running when the connection went is not run again: its
 error matches `invoke.ErrConnectionLost`, and whether it finished is not
 known.
 
-The name is put on every error, the caller's own cancellation included,
-so that among the failures of many hosts each says where it happened:
+The name is put on every error the environment returns, the caller's own
+cancellation included, so that among the failures of many hosts each says
+where it happened. An error the `Executor` makes for itself does not carry
+it: an option it rejects, a line too long for `Lines`, or redacted output
+it could not deliver after the command succeeded.
 
 ```go
 var on *invoke.TargetError
@@ -455,6 +458,9 @@ _ = env.WriteFile("/etc/app/config.json", []byte(`{"ok":true}`), 0o644)
 for _, call := range env.Calls() {
     // assert on what your code asked to run
 }
+
+// read back what it left; io/fs paths are unrooted
+written, err := fs.ReadFile(env.FS(), "etc/app/output.json")
 ```
 
 Any `Environment` implementation outside this repository can be held to

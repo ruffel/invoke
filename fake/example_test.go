@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"strings"
 
 	"github.com/ruffel/invoke"
 	"github.com/ruffel/invoke/fake"
@@ -65,4 +66,32 @@ func ExampleEnvironment_Handle() {
 	// Output:
 	// before: true
 	// after: would deploy with [--dry-run]
+}
+
+// A test can assert on what its code asked the target to run: Calls
+// records every command started, in order, with its arguments as given.
+func ExampleEnvironment_Calls() {
+	env := fake.New()
+
+	defer func() { _ = env.Close() }()
+
+	env.Handle("systemctl", func(_ context.Context, cmd invoke.Command, s *fake.Session) int {
+		_, _ = fmt.Fprintf(s.Stdout, "asked to %s\n", strings.Join(cmd.Args, " "))
+
+		return 0
+	})
+
+	out, err := invoke.Text(context.Background(), env, invoke.New("systemctl", "restart", "nginx"))
+	if err != nil {
+		panic(err)
+	}
+
+	fmt.Println(out)
+
+	for _, call := range env.Calls() {
+		fmt.Println("recorded:", call.Path, call.Args)
+	}
+	// Output:
+	// asked to restart nginx
+	// recorded: systemctl [restart nginx]
 }
