@@ -28,6 +28,13 @@ type tarEntry struct {
 func buildArchive(t *testing.T, entries []tarEntry) *tar.Reader {
 	t.Helper()
 
+	return tar.NewReader(bytes.NewReader(archiveBytes(t, entries)))
+}
+
+// archiveBytes is buildArchive's archive as the bytes a daemon would send.
+func archiveBytes(t *testing.T, entries []tarEntry) []byte {
+	t.Helper()
+
 	var buf bytes.Buffer
 
 	writer := tar.NewWriter(&buf)
@@ -54,7 +61,7 @@ func buildArchive(t *testing.T, entries []tarEntry) *tar.Reader {
 
 	require.NoError(t, writer.Close(), "closing the archive")
 
-	return tar.NewReader(&buf)
+	return buf.Bytes()
 }
 
 // TestExtractRefusesToWriteThroughASymlinkedParent pins the containment

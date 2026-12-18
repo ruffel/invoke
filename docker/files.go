@@ -162,7 +162,7 @@ func (e *Environment) download(ctx context.Context, remotePath, localPath string
 		return fmt.Errorf("docker: download: %w", err)
 	}
 
-	defer func() { _ = os.RemoveAll(staging) }()
+	defer removeStaging(staging)
 
 	if err := e.receiveArchive(ctx, src, staging, cfg); err != nil {
 		return fmt.Errorf("docker: download: %w", err)
@@ -183,6 +183,27 @@ func (e *Environment) download(ctx context.Context, remotePath, localPath string
 	}
 
 	return nil
+}
+
+// removeStaging removes a download's staging directory and whatever is
+// still in it.
+//
+// A download that was placed has left it empty. One that failed or was
+// canceled after its archive was extracted has left the tree there, with
+// the modes the container gave it, and a directory its owner cannot
+// write cannot have its entries removed. So every directory is opened
+// to its owner first.
+func removeStaging(staging string) {
+	_ = filepath.WalkDir(staging, func(p string, d fs.DirEntry, err error) error {
+		// Opened before it is read, so the walk can go on into it.
+		if err == nil && d.IsDir() {
+			_ = os.Chmod(p, 0o700) //nolint:gosec // A directory, which needs its execute bit to be emptied.
+		}
+
+		return nil
+	})
+
+	_ = os.RemoveAll(staging)
 }
 
 // sendArchive streams a tree into the container as an archive.
