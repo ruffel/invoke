@@ -49,8 +49,9 @@ is why they are not part of `just check`.
 - The root is package `invoke`: the `Environment` interface, commands,
   results, and the policy layer over them — the `Executor` in
   `executor.go`, the retry mechanism behind it in `retry.go`, sudo
-  wrapping in `sudo.go`, and the exported transfer policy in
-  `transfer.go`.
+  wrapping in `sudo.go`, output redaction in `redact.go`, the
+  `Environment` that replaces a failed connection in `reconnect.go`, and
+  the exported transfer policy in `transfer.go`.
 - `local/`, `ssh/` and `fake/` are providers in the core module.
 - `docker/` is the container provider, in a module of its own.
 - `internal/` is mechanism more than one provider shares.

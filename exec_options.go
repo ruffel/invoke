@@ -53,9 +53,10 @@ type BackoffFunc func(attempt int) time.Duration
 // may be nil for no delay. attempts below 1 is a validation error at call
 // time, never a silent no-op.
 //
-// Every attempt runs on the same [Environment], which is not reconnected:
-// over ssh, whose Environment is a single connection, a retry cannot get
-// past that connection being lost.
+// Every attempt runs on the same [Environment]. A provider's own is not
+// reconnected: over ssh, whose Environment is a single connection, a
+// retry cannot get past that connection being lost. One made by
+// [Reconnecting] opens a new connection for the attempt after a failure.
 func WithRetry(attempts int, backoff BackoffFunc) Option {
 	return func(c *execConfig) {
 		c.attempts = attempts

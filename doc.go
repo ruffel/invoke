@@ -61,14 +61,26 @@
 // can tell whether it did. Retrying would run an arbitrary command a
 // second time, so such a failure is terminal and the error says so.
 //
-// A retry runs on the same [Environment], and does not reconnect one. An
-// ssh Environment is a single connection, so once that is lost no retry on
-// it can succeed, and the caller has to make another.
+// A retry runs on the same [Environment], and a provider's Environment
+// does not reconnect. An ssh Environment is a single connection, so once
+// that is lost no retry on it can succeed. [Reconnecting] is the
+// Environment that does: it opens a new connection for the call after
+// one that failed, so a retry through it gets one.
 //
 // File transfers are the exception, and only because they are built to
 // be: every file lands by rename, whole or not at all, so repeating a
 // transfer is safe. A tree is not one unit: one that fails part way
 // leaves the files it had already delivered.
+//
+// # Many targets
+//
+// A tool that works on many hosts keeps their connections, and has two
+// things to get right that a single command does not. A connection that
+// fails has to be replaced, which only [TransportError] and
+// [ErrConnectionLost] can tell it; and a failure has to say which host it
+// was on. [Reconnecting] does both for one target, naming it in a
+// [TargetError] around every error. Keeping one per host, by name, is
+// left to the caller.
 //
 // # Optional features
 //

@@ -228,3 +228,51 @@ func ExampleEnvironment_Handle() {
 	// asked to restart nginx
 	// recorded: systemctl [restart nginx]
 }
+
+// A reconnecting environment keeps one target across the loss of a
+// connection, and names the target in every error. The function it is
+// given is what would otherwise be called once: a provider's constructor.
+func ExampleReconnecting() {
+	env, err := invoke.Reconnecting(context.Background(), "build-3",
+		func(context.Context) (invoke.Environment, error) {
+			return fake.New(), nil // ssh.New(ctx, "build-3.example.net", ...)
+		})
+	if err != nil {
+		panic(err)
+	}
+
+	defer func() { _ = env.Close() }()
+
+	_, err = invoke.Run(context.Background(), env, invoke.Shell("exit 3"), invoke.IO{})
+
+	var on *invoke.TargetError
+	if errors.As(err, &on) {
+		fmt.Println("failed on", on.Target)
+	}
+
+	fmt.Println(err)
+	// Output:
+	// failed on build-3
+	// build-3: sh: process exited with code 3
+}
+
+// A limit on the command, rather than on the context, fails with an
+// error that carries it.
+func ExampleWithTimeout() {
+	env := fake.New()
+
+	defer func() { _ = env.Close() }()
+
+	_, err := invoke.Run(context.Background(), env, invoke.New("sleep", "60"), invoke.IO{},
+		invoke.WithTimeout(10*time.Millisecond))
+
+	var timeout *invoke.TimeoutError
+	if errors.As(err, &timeout) {
+		fmt.Println("allowed", timeout.Limit)
+	}
+
+	fmt.Println(err)
+	// Output:
+	// allowed 10ms
+	// sleep: timed out after 10ms
+}

@@ -43,7 +43,8 @@ var (
 	// run it twice if the first did take effect. That is what sets it
 	// apart from a [TransportError], which says the command did not
 	// start. What the two share is that the connection is not to be
-	// trusted with the next command.
+	// trusted with the next command; an environment made by
+	// [Reconnecting] replaces its connection after either.
 	//
 	// A provider whose commands each reach the target for themselves has
 	// no connection to lose in this sense, and does not return it.
@@ -179,5 +180,36 @@ func (e *TransportError) Error() string {
 
 // Unwrap returns the underlying transport failure.
 func (e *TransportError) Unwrap() error {
+	return e.Err
+}
+
+// TargetError says which target a failure happened on. An [Environment]
+// made by [Reconnecting] with a target name wraps every error it returns
+// in one, so that among the failures of many targets each can be traced
+// to its own:
+//
+//	var on *invoke.TargetError
+//	if errors.As(err, &on) {
+//	    log.Printf("failed on %s", on.Target)
+//	}
+//
+// It adds the name and nothing else. The error it carries is reached by
+// errors.Is and errors.As as before, so it belongs to whichever family
+// that error does.
+type TargetError struct {
+	// Target is the name the environment was given for its target.
+	Target string
+
+	// Err is the failure.
+	Err error
+}
+
+// Error returns the failure's own message, led by the target.
+func (e *TargetError) Error() string {
+	return e.Target + ": " + e.Err.Error()
+}
+
+// Unwrap returns the failure.
+func (e *TargetError) Unwrap() error {
 	return e.Err
 }
