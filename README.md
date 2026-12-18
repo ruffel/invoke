@@ -294,6 +294,24 @@ default: // everything else, including transport — the only family retries re-
 }
 ```
 
+An `ExitError`'s message leads with the executable: `git: process exited
+with code 1`. For a script that is `sh`, which says nothing, so give the
+command a `Name` and the error uses it instead. `Status()` is the message
+without any name, for composing one of your own:
+
+```go
+cmd := invoke.Shell("systemctl is-active app || systemctl start app")
+cmd.Name = "ensure app is running"
+
+_, err := invoke.Run(ctx, env, cmd, invoke.IO{})
+// ensure app is running: process exited with code 3
+
+if errors.As(err, &exitErr) {
+	log.Printf("could not start app (%s)", exitErr.Status())
+	// could not start app (process exited with code 3)
+}
+```
+
 `invoke.WithRetry(3, invoke.ExponentialBackoff(time.Second))` re-runs
 transport failures and nothing else; the reasoning is under
 [Caveats](#caveats).

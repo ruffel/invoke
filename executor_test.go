@@ -829,6 +829,85 @@ func TestExitErrorNamesOnlyTheExecutable(t *testing.T) {
 	}
 }
 
+func TestExitErrorTakesTheCommandsName(t *testing.T) {
+	t.Parallel()
+
+	script := invoke.Shell("rpm -q cloudian-redis")
+	script.Name = "rpm -q cloudian-redis"
+
+	tests := []struct {
+		name string
+		cmd  invoke.Command
+		opts []invoke.Option
+		err  *invoke.ExitError
+		want string
+	}{
+		{
+			name: "a script is called what the caller calls it, not sh",
+			cmd:  script,
+			err:  &invoke.ExitError{Code: 1},
+			want: "rpm -q cloudian-redis: process exited with code 1",
+		},
+		{
+			name: "an unnamed script is still called sh",
+			cmd:  invoke.Shell("exit 3"),
+			err:  &invoke.ExitError{Code: 3},
+			want: "sh: process exited with code 3",
+		},
+		{
+			name: "the name survives sudo",
+			cmd:  script,
+			opts: []invoke.Option{invoke.WithSudo()},
+			err:  &invoke.ExitError{Code: 1},
+			want: "rpm -q cloudian-redis: process exited with code 1",
+		},
+		{
+			name: "a provider's own name stands",
+			cmd:  script,
+			err:  &invoke.ExitError{Code: 1, Path: "/bin/sh"},
+			want: "/bin/sh: process exited with code 1",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			env := &scriptEnv{outcome: []scriptOutcome{{err: tt.err}, {err: tt.err}}}
+			exec := invoke.NewExecutor(env)
+
+			_, err := exec.Run(t.Context(), tt.cmd, invoke.IO{}, tt.opts...)
+			assert.EqualError(t, err, tt.want)
+
+			_, err = exec.Lines(t.Context(), tt.cmd, func(string) {}, tt.opts...)
+			assert.EqualError(t, err, tt.want, "Lines names the command as Run does")
+
+			var exitErr *invoke.ExitError
+
+			require.ErrorAs(t, err, &exitErr)
+			assert.Equal(t, strings.TrimPrefix(tt.want, exitErr.Path+": "), exitErr.Status(),
+				"Status is the message without the name")
+		})
+	}
+}
+
+func TestANameChangesNothingAboutTheCommandThatRuns(t *testing.T) {
+	t.Parallel()
+
+	named := invoke.Command{Path: "ls", Args: []string{"/root"}, Name: "list root's home"}
+
+	var seen invoke.Command
+
+	env := &captureEnv{onStart: func(c invoke.Command) { seen = c }}
+
+	_, err := invoke.Run(t.Context(), env, named, invoke.IO{}, invoke.WithSudo())
+	require.NoError(t, err)
+
+	assert.Equal(t, "sudo", seen.Path)
+	assert.Equal(t, []string{"-n", "--", "ls", "/root"}, seen.Args, "the name is no part of the command line")
+	assert.Equal(t, named.Name, seen.Name, "the command sudo wraps keeps its name")
+}
+
 // deferringError wraps an error and reports its message as its own,
 // read at the time Error is called.
 type deferringError struct{ err error }

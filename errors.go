@@ -62,29 +62,37 @@ type ExitError struct {
 	// not claim the stream. Providers leave it empty.
 	Stderr []byte
 
-	// Path names the executable that failed, as the caller's
-	// [Command.Path] gave it, so an error in a log of many commands can
-	// be told apart. It is only ever the executable: arguments,
-	// environment and standard error may carry secrets, and an error
-	// message travels further than the command did. Under [WithSudo] it
-	// is the wrapped command, not sudo. The [Executor] sets it;
-	// providers leave it empty, and the message then reads as before.
+	// Path names the command that failed, so an error in a log of many
+	// commands can be told apart: the caller's [Command.Name] where it
+	// set one, and otherwise the executable as [Command.Path] gave it.
+	// Nothing else of the command is put here: arguments, environment and
+	// standard error may carry secrets, and an error message travels
+	// further than the command did. Under [WithSudo] it is the wrapped
+	// command, not sudo. The [Executor] sets it; providers leave it
+	// empty, and the message then reads as before.
 	Path string
 }
 
-// Error returns a description of how the process terminated, led by the
-// executable's path when Path is set.
+// Error returns a description of how the process terminated, led by Path
+// when it is set. [ExitError.Status] is the description alone.
 func (e *ExitError) Error() string {
-	msg := fmt.Sprintf("process exited with code %d", e.Code)
-	if e.Signal != "" {
-		msg = fmt.Sprintf("process terminated by signal %s", e.Signal)
-	}
-
 	if e.Path != "" {
-		return e.Path + ": " + msg
+		return e.Path + ": " + e.Status()
 	}
 
-	return msg
+	return e.Status()
+}
+
+// Status describes how the process terminated and nothing else: "process
+// exited with code 1", or "process terminated by signal KILL". It is the
+// text of Error without Path in front, for a caller composing a message
+// that names the command in its own words.
+func (e *ExitError) Status() string {
+	if e.Signal != "" {
+		return fmt.Sprintf("process terminated by signal %s", e.Signal)
+	}
+
+	return fmt.Sprintf("process exited with code %d", e.Code)
 }
 
 // TransportError reports that the transport to the target failed, leaving

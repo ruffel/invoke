@@ -103,5 +103,5 @@ func applySudo(cfg execConfig, cmd Command) Command {
 	args = append(args, "--", cmd.Path)
 	args = append(args, cmd.Args...)
 
-	return Command{Path: "sudo", Args: args, Env: cmd.Env, Dir: cmd.Dir}
+	return Command{Path: "sudo", Args: args, Env: cmd.Env, Dir: cmd.Dir, Name: cmd.Name}
 }
