@@ -14,6 +14,8 @@ type execConfig struct {
 	backoff  BackoffFunc
 	sudo     *sudoConfig
 	freshIO  func(attempt int) IO
+	timeout  time.Duration
+	secrets  [][]byte
 }
 
 func defaultExecConfig() execConfig {
@@ -26,6 +28,10 @@ func defaultExecConfig() execConfig {
 func (c execConfig) validate() error {
 	if c.attempts < 1 {
 		return fmt.Errorf("invoke: retry attempts must be at least 1, got %d", c.attempts)
+	}
+
+	if c.timeout < 0 {
+		return fmt.Errorf("invoke: a command's time limit cannot be negative, got %s", c.timeout)
 	}
 
 	return nil
@@ -104,5 +110,29 @@ func WithJitter(backoff BackoffFunc, fraction float64) BackoffFunc {
 func WithFreshIO(fn func(attempt int) IO) Option {
 	return func(c *execConfig) {
 		c.freshIO = fn
+	}
+}
+
+// WithTimeout stops a command that has not finished within limit, and
+// fails it with a [TimeoutError] carrying that limit. Zero means no
+// limit, which is how a call lifts one its executor sets by default; a
+// negative limit is a validation error at call time.
+//
+// The limit is on one attempt, from before the command starts until its
+// outcome is known, so under [WithRetry] every attempt has the whole of
+// it. A context deadline cannot say that: it bounds the attempts
+// together, backoff included. An attempt that runs out of time is not
+// retried, since the command may already have taken effect.
+//
+// The context still owns the command. One that is canceled, or reaches a
+// deadline of its own, stops the command as it always does and the error
+// is the context's, not a TimeoutError: the two can be told apart.
+//
+// Only commands are limited. Transfers take no execution options, so an
+// executor's limit does not reach [Executor.Upload] and
+// [Executor.Download]; bound those with their context.
+func WithTimeout(limit time.Duration) Option {
+	return func(c *execConfig) {
+		c.timeout = limit
 	}
 }

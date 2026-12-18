@@ -9,6 +9,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"time"
 )
 
 const (
@@ -92,6 +93,8 @@ func (e *Executor) Run(ctx context.Context, cmd Command, stdio IO, opts ...Optio
 			attemptIO = cfg.freshIO(attempt)
 		}
 
+		attemptIO = cfg.serialIO(attemptIO)
+
 		// A fresh tail per attempt: a retried command's ExitError must
 		// carry the failing attempt's stderr, not its predecessors'.
 		var tw *tailWriter
@@ -106,7 +109,21 @@ func (e *Executor) Run(ctx context.Context, cmd Command, stdio IO, opts ...Optio
 			attemptIO.Stdout, attemptIO.Stderr = watch.wrapBoth(attemptIO.Stdout, attemptIO.Stderr)
 		}
 
-		res, err := e.once(ctx, cmd, attemptIO)
+		// Redaction goes on last, so it is the first thing the command's
+		// output meets: the tail and the caller's writers see only what
+		// it lets through.
+		attemptIO, flush := cfg.redactIO(attemptIO)
+
+		res, err := limited(ctx, cfg.timeout, name, func(ctx context.Context) (Result, error) {
+			return e.once(ctx, cmd, attemptIO)
+		})
+
+		// A writer that fails here is one that failed: a command that
+		// succeeded reports it, and one that failed keeps its own error.
+		if ferr := flush(); err == nil {
+			err = ferr
+		}
+
 		attachStderrTail(err, tw)
 
 		if err != nil && watch.refused() {
@@ -183,7 +200,9 @@ func (e *Executor) Lines(ctx context.Context, cmd Command, onLine func(string), 
 	cmd = applySudo(cfg, cmd)
 
 	res, err := e.runWithRetry(ctx, cfg, func(int) (Result, error) {
-		return e.streamOnce(ctx, cmd, onLine)
+		return limited(ctx, cfg.timeout, name, func(ctx context.Context) (Result, error) {
+			return e.streamOnce(ctx, cfg, cmd, onLine)
+		})
 	})
 
 	return res, nameCommand(err, name)
@@ -223,6 +242,39 @@ func (e *Executor) configFor(opts []Option) (execConfig, error) {
 	return cfg, nil
 }
 
+// limited runs one attempt under the time limit [WithTimeout] set, and
+// reports an attempt the limit stopped as a [TimeoutError] naming the
+// command. With no limit it runs the attempt under ctx as given.
+//
+// The limit is told from the caller's own context by its cause. Both end
+// an attempt with an error matching [context.DeadlineExceeded], but only
+// a context the limit ended has this attempt's TimeoutError as its cause.
+// A caller's deadline that fires first leaves its own cause there, and
+// the attempt's error is returned as it came.
+//
+// An attempt that failed some other way is left alone even when the limit
+// has since passed: a command that exited just inside it has an exit
+// status, and that is the outcome to report.
+func limited(
+	ctx context.Context, limit time.Duration, name string, attempt func(context.Context) (Result, error),
+) (Result, error) {
+	if limit <= 0 {
+		return attempt(ctx)
+	}
+
+	timeout := &TimeoutError{Limit: limit, Path: name}
+
+	ctx, cancel := context.WithTimeoutCause(ctx, limit, timeout)
+	defer cancel()
+
+	res, err := attempt(ctx)
+	if err != nil && errors.Is(err, context.DeadlineExceeded) && errors.Is(context.Cause(ctx), timeout) {
+		return res, timeout
+	}
+
+	return res, err
+}
+
 // once starts cmd, waits for it, and releases the process handle.
 func (e *Executor) once(ctx context.Context, cmd Command, stdio IO) (Result, error) {
 	proc, err := e.env.Start(ctx, cmd, stdio)
@@ -236,7 +288,7 @@ func (e *Executor) once(ctx context.Context, cmd Command, stdio IO) (Result, err
 }
 
 // streamOnce runs cmd once, delivering each stdout line to onLine.
-func (e *Executor) streamOnce(ctx context.Context, cmd Command, onLine func(string)) (Result, error) {
+func (e *Executor) streamOnce(ctx context.Context, cfg execConfig, cmd Command, onLine func(string)) (Result, error) {
 	// The stream can fail while the command is still writing. Nothing
 	// reads the pipe after that, so the command has to be stopped, or it
 	// blocks on its next write and Wait never returns.
@@ -269,7 +321,11 @@ func (e *Executor) streamOnce(ctx context.Context, cmd Command, onLine func(stri
 
 	tw := &tailWriter{max: maxStderrTail}
 
-	proc, err := e.env.Start(ctx, cmd, IO{Stdout: pw, Stderr: tw})
+	// Redacted as a stream, ahead of the scanner, so a secret that
+	// spans lines is hidden as surely as one within a line.
+	stdio, flush := cfg.redactIO(IO{Stdout: pw, Stderr: tw})
+
+	proc, err := e.env.Start(ctx, cmd, stdio)
 	if err != nil {
 		_ = pw.Close()
 		_ = pr.Close()
@@ -282,6 +338,11 @@ func (e *Executor) streamOnce(ctx context.Context, cmd Command, onLine func(stri
 	defer func() { _ = proc.Close() }()
 
 	res, waitErr := proc.Wait()
+
+	// What redaction still holds goes to the scanner and the tail first.
+	// A pipe the scanner has already failed refuses it, and the scanner's
+	// error below says why.
+	_ = flush()
 
 	// Closing the write end signals EOF to the scanner; then drain it.
 	_ = pw.Close()

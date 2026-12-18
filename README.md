@@ -186,6 +186,19 @@ _, err := exec.Run(ctx, cmd, invoke.IO{}, invoke.WithFreshIO(func(int) invoke.IO
 }))
 ```
 
+A command given a secret may quote it back, most often when it fails.
+`invoke.WithRedact` replaces it with `[redacted]` in everything the
+command writes: the output returned or streamed, your own writers, and
+the standard-error tail an `ExitError` carries.
+
+```go
+_, err := invoke.Run(ctx, env, invoke.New("load-key"),
+	invoke.IO{Stdin: strings.NewReader(key)}, invoke.WithRedact(key))
+```
+
+A secret split across two writes is still found, and one in the tail is
+replaced before the tail is cut.
+
 ### Run as root, or as another user
 
 ```go
@@ -219,6 +232,28 @@ if errors.Is(err, context.DeadlineExceeded) {
 	// it ran out of time
 }
 ```
+
+`invoke.WithTimeout` is a limit on the command instead of the context, and
+its error says so. It carries the limit, and is never what a canceled
+context or a deadline of the context's own produces:
+
+```go
+_, err := invoke.Run(ctx, env, invoke.New("./migrate"), invoke.IO{},
+	invoke.WithTimeout(5*time.Minute))
+
+var timeout *invoke.TimeoutError
+
+switch {
+case errors.As(err, &timeout):
+	// ./migrate: timed out after 5m0s
+case errors.Is(err, context.Canceled):
+	// the operator pressed Ctrl-C
+}
+```
+
+Under `WithRetry` each attempt gets the whole limit, which a context
+deadline cannot express, and an attempt that runs out of time is not
+retried. Transfers are not limited by it.
 
 To signal a command and let it shut down by itself, start it and keep the
 handle:
