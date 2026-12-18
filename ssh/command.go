@@ -15,6 +15,23 @@ func quoteArg(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+// zshAsSh has a zsh login shell read the rest of the line as sh would.
+//
+// Everything the provider sends is plain sh, and zsh is close to it but
+// not the same: left to itself it does not split an unquoted $PATH on
+// IFS, or a variable into words for set, and both the walk for an
+// executable and the probe for a scratch directory depend on that. zsh
+// is the login shell of every macOS account, so without this a bare
+// command name is never found there. Any other shell does not define
+// ZSH_VERSION and skips the builtin, which only zsh has.
+const zshAsSh = `[ -z "${ZSH_VERSION:-}" ] || emulate sh; `
+
+// loginLine prepares a line for the login shell. Every line the provider
+// sends goes through it.
+func loginLine(line string) string {
+	return zshAsSh + line
+}
+
 // commandLine renders a Command as the remote shell command line. The
 // executable and its arguments are each quoted, so nothing is reinterpreted
 // by the remote shell; exec replaces that shell with the command so signals

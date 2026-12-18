@@ -7,7 +7,8 @@
 // with environment variables sent out of band so they do not appear in the
 // remote process table. The login shell is assumed POSIX-compatible:
 // command lines, pre-flight checks, and environment prologues are plain
-// sh, and a csh-family login shell will misread them. Host-key
+// sh, and a csh-family login shell will misread them. zsh, the login
+// shell of a macOS account, is asked to read them as sh does. Host-key
 // verification is fail-closed: a connection requires known_hosts, an
 // explicit callback, or an explicit insecure override — and where
 // [WithJumpHost] routes a connection through an intermediate host, each
@@ -265,7 +266,7 @@ func (e *Environment) runRaw(ctx context.Context, cmdline string) (string, int, 
 
 		session.Stdout = &out
 
-		runErr := session.Run(cmdline)
+		runErr := session.Run(loginLine(cmdline))
 		output, code, err := classifyRaw(out.String(), runErr)
 
 		return ran{out: output, code: code}, err

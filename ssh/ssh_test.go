@@ -2,6 +2,7 @@ package ssh_test
 
 import (
 	"context"
+	"os/exec"
 	"testing"
 
 	"github.com/ruffel/invoke"
@@ -52,6 +53,44 @@ func TestSSHContractSuite(t *testing.T) {
 	invoketest.Verify(t, func(it invoketest.T) invoke.Environment {
 		return dialTestServer(asTestingT(it))
 	})
+}
+
+// TestContractSuiteWithAZshLoginShell runs the contracts against an
+// account whose login shell is zsh, as every macOS account's is.
+//
+// zsh reads sh nearly as sh does, and the difference is in what the
+// provider leans on: it does not split an unquoted variable into words.
+// Unprepared, the walk of PATH finds no bare command and the probe for a
+// scratch directory accepts none. The second run refuses the variables a
+// session carries, as a stock sshd does, so they travel by the file the
+// probe finds a place for.
+func TestContractSuiteWithAZshLoginShell(t *testing.T) {
+	t.Parallel()
+
+	zsh, err := exec.LookPath("zsh")
+	if err != nil {
+		t.Skip("zsh is not installed")
+	}
+
+	tests := []struct {
+		name string
+		opts []serverOption
+	}{
+		{name: "variables accepted", opts: []serverOption{withLoginShell(zsh)}},
+		{name: "variables refused", opts: []serverOption{withLoginShell(zsh), withRefusedEnv()}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			invoketest.Verify(t, func(it invoketest.T) invoke.Environment {
+				inner := asTestingT(it)
+
+				return dialServer(inner, startTestServer(inner, tt.opts...))
+			})
+		})
+	}
 }
 
 func TestConnectionRejectsWrongPassword(t *testing.T) {
