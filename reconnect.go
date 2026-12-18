@@ -47,8 +47,9 @@ type OpenFunc func(ctx context.Context) (Environment, error)
 // processes return is wrapped in a [TargetError] naming it.
 //
 // Close closes the connection and any replaced one still in use, ending
-// the commands running on them, and is final: nothing reconnects a
-// closed environment.
+// the commands running on them, and stops an open in progress, so a call
+// waiting for a connection fails rather than waits. It is final: nothing
+// reconnects a closed environment.
 func Reconnecting(ctx context.Context, target string, open OpenFunc) (Environment, error) {
 	r := &reconnecting{target: target, open: open, retired: make(map[*connection]struct{})}
 
@@ -87,6 +88,11 @@ type reconnecting struct {
 	closed    bool
 	closeDone chan struct{}
 
+	// closing counts the replaced connections being closed now, each
+	// by the call that ended its last use. Close waits for them: they
+	// have left retired, and are not closed yet.
+	closing sync.WaitGroup
+
 	os   TargetOS
 	caps Capabilities
 }
@@ -97,6 +103,10 @@ type connection struct {
 	env     Environment
 	uses    int
 	retired bool
+
+	// finished says the connection has been handed to whoever closes
+	// it, which happens once.
+	finished bool
 }
 
 // opening is one attempt to open a connection, shared by every caller
@@ -111,6 +121,10 @@ type opening struct {
 	// gave up. That is not a verdict on the target, so the callers
 	// waiting on it try for themselves.
 	abandoned bool
+
+	// cancel stops the attempt. Close uses it: an open still running
+	// when the environment closes has nobody left to open for.
+	cancel context.CancelFunc
 }
 
 var errReconnectingClosed = fmt.Errorf("invoke: the environment is closed: %w", ErrClosed)
@@ -173,8 +187,9 @@ func (r *reconnecting) Capabilities() Capabilities {
 }
 
 // Close closes every connection and waits for what was running on them
-// to end. A Close that finds another already under way waits for it too:
-// no call returns while work the environment started is still going.
+// to end, an open in progress included. A Close that finds another
+// already under way waits for it too: no call returns while work the
+// environment started is still going.
 func (r *reconnecting) Close() error {
 	r.mu.Lock()
 
@@ -194,21 +209,36 @@ func (r *reconnecting) Close() error {
 
 	envs := make([]Environment, 0, 1+len(r.retired))
 	if r.current != nil {
+		r.current.finished = true
 		envs = append(envs, r.current.env)
 	}
 
 	for conn := range r.retired {
+		conn.finished = true
 		envs = append(envs, conn.env)
 	}
 
 	r.current, r.retired = nil, nil
 
+	attempt := r.opening
+
 	r.mu.Unlock()
+
+	// An open still running is stopped and waited for. Whatever it
+	// opened it closes, and the callers waiting on it are let go.
+	if attempt != nil {
+		attempt.cancel()
+		<-attempt.done
+	}
 
 	errs := make([]error, 0, len(envs))
 	for _, env := range envs {
 		errs = append(errs, env.Close())
 	}
+
+	// A replaced connection whose last use had just ended is being
+	// closed by the call that ended it.
+	r.closing.Wait()
 
 	return r.name(errors.Join(errs...))
 }
@@ -249,7 +279,12 @@ func (r *reconnecting) acquire(ctx context.Context) (*connection, error) {
 			continue
 		}
 
-		attempt := &opening{done: make(chan struct{})}
+		// The attempt runs under this caller's context, and under one
+		// more condition: Close ends it.
+		ctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+
+		attempt := &opening{done: make(chan struct{}), cancel: cancel}
 		r.opening = attempt
 		r.mu.Unlock()
 
@@ -267,22 +302,25 @@ func (r *reconnecting) connect(ctx context.Context, attempt *opening) (*connecti
 	r.opening = nil
 
 	switch {
-	case err != nil:
-		attempt.abandoned = ctx.Err() != nil
 	case r.closed:
 		// Closed while it was opening. Nobody will use the connection,
-		// and Close has already returned, so it is closed here.
+		// so it is closed here, and Close is waiting for that. This
+		// comes first: an open that Close stopped failed because of
+		// Close, whatever error it gave.
 		err = errReconnectingClosed
+	case err != nil:
+		attempt.abandoned = ctx.Err() != nil
 	}
 
 	if err != nil {
 		attempt.err = err
 		r.mu.Unlock()
-		close(attempt.done)
 
 		if env != nil {
 			_ = env.Close()
 		}
+
+		close(attempt.done)
 
 		return nil, err
 	}
@@ -298,14 +336,29 @@ func (r *reconnecting) connect(ctx context.Context, attempt *opening) (*connecti
 }
 
 // release gives back a use of conn, and retires the connection if err
-// says it cannot be trusted with another command. A retired connection
-// is closed when its last use ends.
+// says it cannot be trusted with another command.
 func (r *reconnecting) release(conn *connection, err error) {
+	r.settle(conn, err, true)
+}
+
+// condemn retires conn if err says it cannot be trusted with another
+// command, without giving back a use. It is for a failure learned after
+// the use was given back: a command's Wait reporting the connection lost
+// once its Close has already released it.
+func (r *reconnecting) condemn(conn *connection, err error) {
+	r.settle(conn, err, false)
+}
+
+// settle is release and condemn. A retired connection is closed when its
+// last use has ended, by whichever call finds it so, once.
+func (r *reconnecting) settle(conn *connection, err error, done bool) {
 	var finished Environment
 
 	r.mu.Lock()
 
-	conn.uses--
+	if done {
+		conn.uses--
+	}
 
 	// Once closed, Close owns every connection.
 	if !r.closed {
@@ -318,8 +371,14 @@ func (r *reconnecting) release(conn *connection, err error) {
 			}
 		}
 
-		if conn.retired && conn.uses == 0 {
+		if conn.retired && conn.uses == 0 && !conn.finished {
+			conn.finished = true
+
 			delete(r.retired, conn)
+
+			// Counted before the lock is given up, so a Close that
+			// begins now knows there is a connection still to close.
+			r.closing.Add(1)
 
 			finished = conn.env
 		}
@@ -329,6 +388,8 @@ func (r *reconnecting) release(conn *connection, err error) {
 
 	if finished != nil {
 		_ = finished.Close()
+
+		r.closing.Done()
 	}
 }
 
@@ -374,9 +435,16 @@ func (r *reconnecting) use(ctx context.Context, op func(Environment) error) erro
 	return r.name(err)
 }
 
-// unlessDone returns err, or nil once ctx has ended.
+// unlessDone returns err as far as it can be held against the
+// connection once ctx may have ended.
+//
+// A provider stopped part way through starting a command may report the
+// caller's cancellation as a transport failure. That is the caller's
+// doing, so once ctx has ended a failure is not held against the
+// connection. A connection reported lost is the exception: nothing the
+// caller does produces that, whenever it is learned.
 func unlessDone(ctx context.Context, err error) error {
-	if ctx.Err() == nil {
+	if ctx.Err() == nil || errors.Is(err, ErrConnectionLost) {
 		return err
 	}
 
@@ -385,7 +453,8 @@ func unlessDone(ctx context.Context, err error) error {
 
 // reconnectingProcess is a command started through a reconnecting
 // environment. It holds a use of the connection it runs on, and gives it
-// back once, when its outcome is known or it is closed.
+// back once, when its outcome is known or it is closed. Its outcome is
+// held against the connection whichever of the two came first.
 type reconnectingProcess struct {
 	proc Process
 	env  *reconnecting
@@ -398,7 +467,17 @@ type reconnectingProcess struct {
 func (p *reconnectingProcess) Wait() (Result, error) {
 	res, err := p.proc.Wait()
 
-	p.release.Do(func() { p.env.release(p.conn, unlessDone(p.ctx, err)) })
+	blame := unlessDone(p.ctx, err)
+
+	p.release.Do(func() {
+		p.env.release(p.conn, blame)
+
+		blame = nil
+	})
+
+	// A Close that ran first gave the use back knowing nothing against
+	// the connection. What Wait has learned still counts.
+	p.env.condemn(p.conn, blame)
 
 	return res, p.env.name(err)
 }

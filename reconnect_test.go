@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/ruffel/invoke"
@@ -45,6 +46,8 @@ type link struct {
 	hold     chan struct{} // when set, a command runs until it is closed
 	closed   atomic.Bool
 	starts   atomic.Int32
+
+	closeGate chan struct{} // when set, Close waits for it
 }
 
 func (l *link) Start(ctx context.Context, _ invoke.Command, _ invoke.IO) (invoke.Process, error) {
@@ -85,6 +88,10 @@ func (l *link) OS() invoke.TargetOS                                             
 func (l *link) Capabilities() invoke.Capabilities                                        { return invoke.Capabilities{Signals: true} }
 
 func (l *link) Close() error {
+	if l.closeGate != nil {
+		<-l.closeGate
+	}
+
 	l.closed.Store(true)
 
 	return nil
@@ -126,18 +133,13 @@ type host struct {
 	gate    chan struct{}     // when set, an open waits for it
 	prepare func(*link)       // applied to each new link
 	ctxs    []context.Context // the context each open was given
-	opening chan struct{}     // signaled as each open begins
 }
 
 func (h *host) open(ctx context.Context) (invoke.Environment, error) {
 	h.mu.Lock()
-	gate, opening := h.gate, h.opening
+	gate := h.gate
 	h.ctxs = append(h.ctxs, ctx)
 	h.mu.Unlock()
-
-	if opening != nil {
-		opening <- struct{}{}
-	}
 
 	if gate != nil {
 		select {
@@ -355,83 +357,90 @@ func TestReconnectingOpensOnceForCallersThatMeetALossTogether(t *testing.T) {
 
 	const callers = 16
 
-	h := &host{}
-	env := reconnecting(t, h)
+	synctest.Test(t, func(t *testing.T) {
+		h := &host{}
+		env := reconnecting(t, h)
 
-	// Lose the connection, then hold the reopen until every caller has
-	// had time to arrive and find it in progress.
-	h.link(1).failNext(transportErr())
+		// Lose the connection, then hold the reopen until every caller
+		// has arrived and is waiting on it.
+		h.link(1).failNext(transportErr())
 
-	_, err := env.LookPath(t.Context(), "sh")
-	require.Error(t, err)
+		_, err := env.LookPath(t.Context(), "sh")
+		require.Error(t, err)
 
-	gate := make(chan struct{})
+		gate := make(chan struct{})
 
-	h.mu.Lock()
-	h.gate = gate
-	h.mu.Unlock()
+		h.mu.Lock()
+		h.gate = gate
+		h.mu.Unlock()
 
-	var wg sync.WaitGroup
+		var wg sync.WaitGroup
 
-	paths := make([]string, callers)
+		paths := make([]string, callers)
 
-	for i := range callers {
-		wg.Go(func() {
-			path, err := env.LookPath(t.Context(), "sh")
-			assert.NoError(t, err)
+		for i := range callers {
+			wg.Go(func() {
+				path, err := env.LookPath(t.Context(), "sh")
+				assert.NoError(t, err)
 
-			paths[i] = path
-		})
-	}
+				paths[i] = path
+			})
+		}
 
-	time.Sleep(100 * time.Millisecond)
-	close(gate)
-	wg.Wait()
+		synctest.Wait()
+		close(gate)
+		wg.Wait()
 
-	assert.Equal(t, 2, h.opened(), "one reopen serves every caller that was waiting for it")
+		assert.Equal(t, 2, h.opened(), "one reopen serves every caller that was waiting for it")
 
-	for _, path := range paths {
-		assert.Equal(t, "/link/2", path)
-	}
+		for _, path := range paths {
+			assert.Equal(t, "/link/2", path)
+		}
+	})
 }
 
 func TestReconnectingSharesAFailedReopenAndForgetsIt(t *testing.T) {
 	t.Parallel()
 
-	h := &host{}
-	env := reconnecting(t, h)
+	synctest.Test(t, func(t *testing.T) {
+		h := &host{}
+		env := reconnecting(t, h)
 
-	h.link(1).failNext(transportErr())
+		h.link(1).failNext(transportErr())
 
-	_, err := env.LookPath(t.Context(), "sh")
-	require.Error(t, err)
+		_, err := env.LookPath(t.Context(), "sh")
+		require.Error(t, err)
 
-	down := &invoke.TransportError{Op: "dial", Err: errors.New("connection refused")}
-	gate := make(chan struct{})
+		// The next open fails, once. Only callers that share that one
+		// attempt can all fail with its error.
+		down := &invoke.TransportError{Op: "dial", Err: errors.New("connection refused")}
+		gate := make(chan struct{})
 
-	h.mu.Lock()
-	h.openErr, h.gate = down, gate
-	h.mu.Unlock()
+		h.mu.Lock()
+		h.openErr, h.gate = down, gate
+		h.mu.Unlock()
 
-	var wg sync.WaitGroup
+		var wg sync.WaitGroup
 
-	errs := make([]error, 4)
+		errs := make([]error, 4)
 
-	for i := range errs {
-		wg.Go(func() { _, errs[i] = env.LookPath(t.Context(), "sh") })
-	}
+		for i := range errs {
+			wg.Go(func() { _, errs[i] = env.LookPath(t.Context(), "sh") })
+		}
 
-	time.Sleep(100 * time.Millisecond)
-	close(gate)
-	wg.Wait()
+		// Every caller is now either opening or waiting on the one that is.
+		synctest.Wait()
+		close(gate)
+		wg.Wait()
 
-	for _, err := range errs {
-		require.ErrorIs(t, err, down, "callers waiting on a reopen that failed fail with its error")
-	}
+		for _, err := range errs {
+			require.ErrorIs(t, err, down, "callers waiting on a reopen that failed fail with its error")
+		}
 
-	path, err := env.LookPath(t.Context(), "sh")
-	require.NoError(t, err, "a failed reopen is not remembered: the next call tries again")
-	assert.Equal(t, "/link/2", path)
+		path, err := env.LookPath(t.Context(), "sh")
+		require.NoError(t, err, "a failed reopen is not remembered: the next call tries again")
+		assert.Equal(t, "/link/2", path)
+	})
 }
 
 func TestReconnectingReopensUnderTheCallThatNeedsIt(t *testing.T) {
@@ -472,48 +481,49 @@ func TestReconnectingReopensUnderTheCallThatNeedsIt(t *testing.T) {
 func TestReconnectingLetsWaitersTryWhenTheOpenerGivesUp(t *testing.T) {
 	t.Parallel()
 
-	h := &host{}
-	env := reconnecting(t, h)
+	synctest.Test(t, func(t *testing.T) {
+		h := &host{}
+		env := reconnecting(t, h)
 
-	h.link(1).failNext(transportErr())
+		h.link(1).failNext(transportErr())
 
-	_, err := env.LookPath(t.Context(), "sh")
-	require.Error(t, err)
+		_, err := env.LookPath(t.Context(), "sh")
+		require.Error(t, err)
 
-	gate := make(chan struct{})
-	opening := make(chan struct{}, 2)
+		gate := make(chan struct{})
 
-	h.mu.Lock()
-	h.gate, h.opening = gate, opening
-	h.mu.Unlock()
+		h.mu.Lock()
+		h.gate = gate
+		h.mu.Unlock()
 
-	impatient, giveUp := context.WithCancel(t.Context())
+		impatient, giveUp := context.WithCancel(t.Context())
 
-	var wg sync.WaitGroup
+		var wg sync.WaitGroup
 
-	wg.Go(func() {
-		_, err := env.LookPath(impatient, "sh")
-		assert.ErrorIs(t, err, context.Canceled)
+		wg.Go(func() {
+			_, err := env.LookPath(impatient, "sh")
+			assert.ErrorIs(t, err, context.Canceled)
+		})
+
+		synctest.Wait() // the impatient caller is the one opening
+
+		var path string
+
+		wg.Go(func() {
+			var err error
+
+			path, err = env.LookPath(t.Context(), "sh")
+			assert.NoError(t, err, "one caller giving up is no verdict on the target")
+		})
+
+		synctest.Wait() // the patient caller is waiting on it
+		giveUp()
+		synctest.Wait() // and is now opening for itself
+		close(gate)
+		wg.Wait()
+
+		assert.Equal(t, "/link/2", path)
 	})
-
-	<-opening // the impatient caller is the one opening
-
-	var path string
-
-	wg.Go(func() {
-		var err error
-
-		path, err = env.LookPath(t.Context(), "sh")
-		assert.NoError(t, err, "one caller giving up is no verdict on the target")
-	})
-
-	time.Sleep(50 * time.Millisecond)
-	giveUp()
-	<-opening // the patient caller opens for itself
-	close(gate)
-	wg.Wait()
-
-	assert.Equal(t, "/link/2", path)
 }
 
 func TestReconnectingClosesAReplacedConnectionOnlyWhenItIsIdle(t *testing.T) {
@@ -587,6 +597,147 @@ func TestReconnectingCloseIsFinal(t *testing.T) {
 	require.ErrorIs(t, err, invoke.ErrClosed)
 
 	assert.Equal(t, 2, h.opened(), "nothing reconnects a closed environment")
+}
+
+func TestReconnectingCloseStopsAnOpenInProgress(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h := &host{}
+
+		env, err := invoke.Reconnecting(t.Context(), "node-3", h.open)
+		require.NoError(t, err)
+
+		h.link(1).failNext(transportErr())
+
+		_, err = env.LookPath(t.Context(), "sh")
+		require.Error(t, err)
+
+		// The reopen hangs, as a dial to a host that does not answer does.
+		h.mu.Lock()
+		h.gate = make(chan struct{})
+		h.mu.Unlock()
+
+		var wg sync.WaitGroup
+
+		errs := make([]error, 3)
+
+		for i := range errs {
+			wg.Go(func() { errs[i] = env.Upload(t.Context(), "src", "dst") })
+		}
+
+		synctest.Wait() // one is opening, the others wait on it
+
+		require.NoError(t, env.Close())
+		wg.Wait()
+
+		for _, err := range errs {
+			require.ErrorIs(t, err, invoke.ErrClosed, "a caller waiting for a connection is let go by Close")
+		}
+
+		assert.Equal(t, 1, h.opened())
+	})
+}
+
+func TestReconnectingCloseWaitsForAReplacedConnectionBeingClosed(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		h := &host{prepare: func(l *link) { l.closeGate = make(chan struct{}) }}
+
+		env, err := invoke.Reconnecting(t.Context(), "node-3", h.open)
+		require.NoError(t, err)
+
+		h.link(1).failNext(transportErr())
+
+		var wg sync.WaitGroup
+
+		// The failing call ends the connection's last use, and is the
+		// one that closes it. That close is slow.
+		wg.Go(func() {
+			_, err := env.LookPath(t.Context(), "sh")
+			assert.Error(t, err)
+		})
+
+		synctest.Wait()
+
+		var closed atomic.Bool
+
+		wg.Go(func() {
+			assert.NoError(t, env.Close())
+			closed.Store(true)
+		})
+
+		synctest.Wait()
+
+		assert.False(t, closed.Load(), "Close returned while a connection it owned was still being closed")
+
+		close(h.link(1).closeGate)
+		wg.Wait()
+
+		assert.True(t, h.link(1).closed.Load())
+	})
+}
+
+func TestReconnectingHoldsALossAgainstTheConnectionHoweverItIsLearned(t *testing.T) {
+	t.Parallel()
+
+	lost := fmt.Errorf("wait: no status came back: %w", invoke.ErrConnectionLost)
+
+	tests := []struct {
+		name string
+		run  func(*testing.T, invoke.Environment)
+	}{
+		{
+			name: "after the caller's context ended",
+			run: func(t *testing.T, env invoke.Environment) {
+				t.Helper()
+
+				ctx, cancel := context.WithCancel(t.Context())
+
+				proc, err := env.Start(ctx, invoke.New("deploy"), invoke.IO{})
+				require.NoError(t, err)
+
+				cancel()
+
+				_, err = proc.Wait()
+				require.ErrorIs(t, err, invoke.ErrConnectionLost)
+			},
+		},
+		{
+			name: "after the process was closed",
+			run: func(t *testing.T, env invoke.Environment) {
+				t.Helper()
+
+				proc, err := env.Start(t.Context(), invoke.New("deploy"), invoke.IO{})
+				require.NoError(t, err)
+
+				require.NoError(t, proc.Close())
+
+				_, err = proc.Wait()
+				require.ErrorIs(t, err, invoke.ErrConnectionLost)
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			h := &host{}
+			env := reconnecting(t, h)
+
+			h.link(1).waitErr = lost
+
+			tt.run(t, env)
+
+			assert.True(t, h.link(1).closed.Load(), "a connection reported lost is not kept")
+
+			_, err := env.LookPath(t.Context(), "sh")
+			require.NoError(t, err, "the next call must not be sent down the lost connection")
+			assert.Equal(t, 2, h.opened())
+		})
+	}
 }
 
 func TestReconnectingNamesItsTargetInEveryError(t *testing.T) {
