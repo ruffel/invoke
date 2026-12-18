@@ -93,6 +93,8 @@ func (e *Executor) Run(ctx context.Context, cmd Command, stdio IO, opts ...Optio
 			attemptIO = cfg.freshIO(attempt)
 		}
 
+		attemptIO = cfg.serialIO(attemptIO)
+
 		// A fresh tail per attempt: a retried command's ExitError must
 		// carry the failing attempt's stderr, not its predecessors'.
 		var tw *tailWriter

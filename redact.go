@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"io"
 	"slices"
+	"sync"
 )
 
 // redactedMark stands in a command's output for a secret that was there.
@@ -46,6 +47,25 @@ func WithRedact(secrets ...string) Option {
 			}
 		}
 	}
+}
+
+// serialIO returns stdio with one writer given as both streams made
+// safe to write from two places, when redaction is going to do that.
+//
+// A provider handed the same writer twice can tell, and writes it from
+// one place. Through a redactor per stream it cannot, and the two would
+// write the destination at once. So the destination takes its writes in
+// turn. It is applied to the caller's own writers, before anything else
+// wraps them and hides that they are one.
+func (c execConfig) serialIO(stdio IO) IO {
+	if len(c.secrets) == 0 || stdio.Stdout == nil || !sameWriter(stdio.Stdout, stdio.Stderr) {
+		return stdio
+	}
+
+	shared := &serialWriter{w: stdio.Stdout}
+	stdio.Stdout, stdio.Stderr = shared, shared
+
+	return stdio
 }
 
 // redactIO returns stdio with its writers redacting the configured
@@ -186,7 +206,13 @@ func (r *redactor) emit(final bool) error {
 		return nil
 	}
 
-	_, err := r.w.Write(out)
+	// A writer that takes less than it was given without saying why
+	// has lost output, as io.Copy reads it and as a provider reports
+	// for a writer it is handed directly.
+	n, err := r.w.Write(out)
+	if err == nil && n < len(out) {
+		return io.ErrShortWrite
+	}
 
 	return err
 }
@@ -246,4 +272,32 @@ func (r *redactor) spans(data []byte) []span {
 	}
 
 	return merged
+}
+
+// sameWriter reports whether a and b are the same writer. Writers of a
+// type that cannot be compared are never the same.
+func sameWriter(a, b io.Writer) bool {
+	same := false
+
+	func() {
+		// Comparing two values of one uncomparable type panics.
+		defer func() { _ = recover() }()
+
+		same = a == b
+	}()
+
+	return same
+}
+
+// serialWriter lets one write through at a time.
+type serialWriter struct {
+	mu sync.Mutex
+	w  io.Writer
+}
+
+func (s *serialWriter) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	return s.w.Write(p)
 }
