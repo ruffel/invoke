@@ -93,6 +93,8 @@ func (e *Executor) Run(ctx context.Context, cmd Command, stdio IO, opts ...Optio
 			attemptIO = cfg.freshIO(attempt)
 		}
 
+		attemptIO = cfg.serialIO(attemptIO)
+
 		// A fresh tail per attempt: a retried command's ExitError must
 		// carry the failing attempt's stderr, not its predecessors'.
 		var tw *tailWriter
@@ -108,9 +110,21 @@ func (e *Executor) Run(ctx context.Context, cmd Command, stdio IO, opts ...Optio
 			attemptIO.Stderr = watch.wrap(attemptIO.Stderr)
 		}
 
+		// Redaction goes on last, so it is the first thing the command's
+		// output meets: the tail and the caller's writers see only what
+		// it lets through.
+		attemptIO, flush := cfg.redactIO(attemptIO)
+
 		res, err := limited(ctx, cfg.timeout, name, func(ctx context.Context) (Result, error) {
 			return e.once(ctx, cmd, attemptIO)
 		})
+
+		// A writer that fails here is one that failed: a command that
+		// succeeded reports it, and one that failed keeps its own error.
+		if ferr := flush(); err == nil {
+			err = ferr
+		}
+
 		attachStderrTail(err, tw)
 
 		if err != nil && watch.refused() {
@@ -188,7 +202,7 @@ func (e *Executor) Lines(ctx context.Context, cmd Command, onLine func(string), 
 
 	res, err := e.runWithRetry(ctx, cfg, func(int) (Result, error) {
 		return limited(ctx, cfg.timeout, name, func(ctx context.Context) (Result, error) {
-			return e.streamOnce(ctx, cmd, onLine)
+			return e.streamOnce(ctx, cfg, cmd, onLine)
 		})
 	})
 
@@ -275,7 +289,7 @@ func (e *Executor) once(ctx context.Context, cmd Command, stdio IO) (Result, err
 }
 
 // streamOnce runs cmd once, delivering each stdout line to onLine.
-func (e *Executor) streamOnce(ctx context.Context, cmd Command, onLine func(string)) (Result, error) {
+func (e *Executor) streamOnce(ctx context.Context, cfg execConfig, cmd Command, onLine func(string)) (Result, error) {
 	// The stream can fail while the command is still writing. Nothing
 	// reads the pipe after that, so the command has to be stopped, or it
 	// blocks on its next write and Wait never returns.
@@ -308,7 +322,11 @@ func (e *Executor) streamOnce(ctx context.Context, cmd Command, onLine func(stri
 
 	tw := &tailWriter{max: maxStderrTail}
 
-	proc, err := e.env.Start(ctx, cmd, IO{Stdout: pw, Stderr: tw})
+	// Redacted as a stream, ahead of the scanner, so a secret that
+	// spans lines is hidden as surely as one within a line.
+	stdio, flush := cfg.redactIO(IO{Stdout: pw, Stderr: tw})
+
+	proc, err := e.env.Start(ctx, cmd, stdio)
 	if err != nil {
 		_ = pw.Close()
 		_ = pr.Close()
@@ -321,6 +339,11 @@ func (e *Executor) streamOnce(ctx context.Context, cmd Command, onLine func(stri
 	defer func() { _ = proc.Close() }()
 
 	res, waitErr := proc.Wait()
+
+	// What redaction still holds goes to the scanner and the tail first.
+	// A pipe the scanner has already failed refuses it, and the scanner's
+	// error below says why.
+	_ = flush()
 
 	// Closing the write end signals EOF to the scanner; then drain it.
 	_ = pw.Close()

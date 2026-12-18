@@ -186,6 +186,19 @@ _, err := exec.Run(ctx, cmd, invoke.IO{}, invoke.WithFreshIO(func(int) invoke.IO
 }))
 ```
 
+A command given a secret may quote it back, most often when it fails.
+`invoke.WithRedact` replaces it with `[redacted]` in everything the
+command writes: the output returned or streamed, your own writers, and
+the standard-error tail an `ExitError` carries.
+
+```go
+_, err := invoke.Run(ctx, env, invoke.New("load-key"),
+	invoke.IO{Stdin: strings.NewReader(key)}, invoke.WithRedact(key))
+```
+
+A secret split across two writes is still found, and one in the tail is
+replaced before the tail is cut.
+
 ### Run as root, or as another user
 
 ```go
