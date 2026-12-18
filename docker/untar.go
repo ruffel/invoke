@@ -78,8 +78,14 @@ func extractTree(ctx context.Context, tr *tar.Reader, dst string, cfg invoke.Tra
 			}
 
 			// A directory keeps the mode its header carries; the mode
-			// override is a statement about files.
-			dirs = append(dirs, pendingDir{path: target, mode: header.FileInfo().Mode().Perm()})
+			// override is a statement about files. The destination
+			// itself is the caller's, made before the archive was read,
+			// and an entry naming it does not get to change it: a
+			// staging directory its owner cannot write gives up nothing
+			// that arrived in it.
+			if target != dst {
+				dirs = append(dirs, pendingDir{path: target, mode: header.FileInfo().Mode().Perm()})
+			}
 
 			continue
 		}
