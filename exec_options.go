@@ -15,6 +15,7 @@ type execConfig struct {
 	sudo     *sudoConfig
 	freshIO  func(attempt int) IO
 	timeout  time.Duration
+	secrets  [][]byte
 }
 
 func defaultExecConfig() execConfig {
