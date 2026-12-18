@@ -485,9 +485,11 @@ func (p *process) outcome(duration time.Duration) (invoke.Result, error) {
 	// failed: that is the family a retry acts on, and this command was
 	// started. Whatever it did, running it again would do twice.
 	if inspectErr != nil {
-		return invoke.Result{ExitCode: -1, Duration: duration},
-			fmt.Errorf("docker: wait: the daemon did not report an exit status, "+
-				"so the command may or may not have run to completion: %w", inspectErr)
+		return invoke.Result{ExitCode: -1, Duration: duration}, &lostError{
+			msg: "docker: wait: the daemon did not report an exit status, " +
+				"so the command may or may not have run to completion",
+			err: inspectErr,
+		}
 	}
 
 	// A kill matching a signal sent from here, which nobody here has
@@ -697,9 +699,26 @@ func classifyAttach(err error) error {
 		return refusal
 	}
 
-	return fmt.Errorf("docker: start: the daemon did not confirm the command started, "+
-		"so it may or may not be running: %w", err)
+	return &lostError{
+		msg: "docker: start: the daemon did not confirm the command started, " +
+			"so it may or may not be running",
+		err: err,
+	}
 }
+
+// lostError reports a daemon that stopped answering under a command whose
+// outcome is therefore unknown. Its message is the provider's own, which
+// says what is and is not known; it matches [invoke.ErrConnectionLost] as
+// well as the failure it carries, so a caller can tell this from every
+// other terminal error without reading the message.
+type lostError struct {
+	msg string
+	err error
+}
+
+func (e *lostError) Error() string { return e.msg + ": " + e.err.Error() }
+
+func (e *lostError) Unwrap() []error { return []error{e.err, invoke.ErrConnectionLost} }
 
 // startRefusal returns the sentinel for a rejection the daemon explained,
 // or nil when it did not. The daemon reports both a missing executable and
