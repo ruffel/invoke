@@ -73,18 +73,22 @@ func TestACommandThatMayHaveRunIsNotRetried(t *testing.T) {
 		creates   int32
 		attaches  int32
 		retryable bool
+		// cause is the daemon's failure the error must still carry.
+		cause error
 	}{
 		{
 			name:     "the reply to the start request is lost",
 			client:   &faultyClient{attachErr: errDaemonGone},
 			creates:  1,
 			attaches: 1,
+			cause:    errDaemonGone,
 		},
 		{
 			name:     "the exit status cannot be fetched",
 			client:   &faultyClient{inspectErr: errDaemonGone},
 			creates:  1,
 			attaches: 1,
+			cause:    errDaemonGone,
 		},
 		{
 			name:     "the exit status never settles",
@@ -123,6 +127,14 @@ func TestACommandThatMayHaveRunIsNotRetried(t *testing.T) {
 			var exitErr *invoke.ExitError
 
 			assert.NotErrorAs(t, err, &exitErr, "no status arrived, so the error must not carry one")
+
+			// The two answers are one question: a command that may have
+			// run is named as such, and one that never started is not.
+			assert.Equal(t, !tt.retryable, errors.Is(err, invoke.ErrConnectionLost), "named as an unknown outcome: %v", err)
+
+			if tt.cause != nil {
+				assert.ErrorIs(t, err, tt.cause, "the daemon's own failure must stay matchable")
+			}
 		})
 	}
 }

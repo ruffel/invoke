@@ -46,8 +46,8 @@ var (
 	// trusted with the next command; an environment made by
 	// [Reconnecting] replaces its connection after either.
 	//
-	// A provider whose commands each reach the target for themselves has
-	// no connection to lose in this sense, and does not return it.
+	// The ssh and docker providers return it. A local command has no
+	// connection to lose, so the local provider does not.
 	ErrConnectionLost = errors.New("invoke: connection lost")
 
 	// ErrInvalidWorkdir reports that the requested working directory does
