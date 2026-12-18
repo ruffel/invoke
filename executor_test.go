@@ -2,6 +2,7 @@ package invoke_test
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -1061,3 +1062,28 @@ func (e *transferEnv) Download(context.Context, string, string, ...invoke.Transf
 func (e *transferEnv) OS() invoke.TargetOS               { return invoke.OSLinux }
 func (e *transferEnv) Capabilities() invoke.Capabilities { return invoke.Capabilities{} }
 func (e *transferEnv) Close() error                      { return nil }
+
+func TestRetryKeepsOneWriterSafeForBothStreams(t *testing.T) {
+	t.Parallel()
+
+	// A buffer given as both streams is written from one place by a
+	// provider that can see it is one writer. Under retry each stream
+	// is watched for a refused write, and a watcher per stream hid that
+	// from the provider: under the race detector, two unguarded writers
+	// fail this test.
+	env, err := local.New()
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = env.Close() })
+
+	script := `i=0; while [ $i -lt 200 ]; do echo out; echo err >&2; i=$((i+1)); done`
+
+	var both bytes.Buffer
+
+	_, err = invoke.Run(t.Context(), env, invoke.Shell(script),
+		invoke.IO{Stdout: &both, Stderr: &both}, invoke.WithRetry(2, nil))
+	require.NoError(t, err)
+
+	assert.Equal(t, 200, strings.Count(both.String(), "out\n"), "every line of standard output arrives whole")
+	assert.Equal(t, 200, strings.Count(both.String(), "err\n"), "and every line of standard error")
+}

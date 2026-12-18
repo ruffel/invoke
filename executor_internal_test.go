@@ -1,6 +1,9 @@
 package invoke
 
-import "testing"
+import (
+	"bytes"
+	"testing"
+)
 
 // TestTailWriterKeepsNewestBytes pins the tail semantics: whatever the
 // write pattern, the buffer holds the newest max bytes, and Write always
@@ -42,3 +45,25 @@ func TestTailWriterKeepsNewestBytes(t *testing.T) {
 		})
 	}
 }
+
+func TestSameWriterToleratesTypesThatCannotBeCompared(t *testing.T) {
+	t.Parallel()
+
+	var buf bytes.Buffer
+
+	if !sameWriter(&buf, &buf) {
+		t.Error("a writer is the same as itself")
+	}
+
+	if sameWriter(&buf, &bytes.Buffer{}) {
+		t.Error("two buffers are two writers")
+	}
+
+	if sameWriter(uncomparableWriter{}, uncomparableWriter{}) {
+		t.Error("comparing these panics; they are not the same")
+	}
+}
+
+type uncomparableWriter struct{ _ []byte }
+
+func (uncomparableWriter) Write(p []byte) (int, error) { return len(p), nil }
