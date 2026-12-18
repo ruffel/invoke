@@ -137,6 +137,38 @@ func (r *refusalWatch) wrap(w io.Writer) io.Writer {
 	return &watchedWriter{w: w, watch: r}
 }
 
+// wrapBoth wraps a command's two output writers, keeping one writer
+// given as both streams one writer.
+//
+// A provider handed the same writer twice can tell, and writes it from
+// one place: that is what makes a single buffer safe to give as both.
+// Wrapped separately the two no longer look alike, and the provider
+// writes the caller's buffer from two places at once.
+func (r *refusalWatch) wrapBoth(stdout, stderr io.Writer) (io.Writer, io.Writer) {
+	if stdout != nil && sameWriter(stdout, stderr) {
+		shared := r.wrap(stdout)
+
+		return shared, shared
+	}
+
+	return r.wrap(stdout), r.wrap(stderr)
+}
+
+// sameWriter reports whether a and b are the same writer. Writers of a
+// type that cannot be compared are never the same.
+func sameWriter(a, b io.Writer) bool {
+	same := false
+
+	func() {
+		// Comparing two values of one uncomparable type panics.
+		defer func() { _ = recover() }()
+
+		same = a == b
+	}()
+
+	return same
+}
+
 // refused reports whether a wrapped writer failed. A nil watch, for an
 // attempt that cannot be retried, never did.
 func (r *refusalWatch) refused() bool {

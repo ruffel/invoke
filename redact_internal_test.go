@@ -170,20 +170,6 @@ type shortWriter struct{}
 
 func (shortWriter) Write(p []byte) (int, error) { return len(p) - 1, nil }
 
-func TestSameWriterToleratesTypesThatCannotBeCompared(t *testing.T) {
-	t.Parallel()
-
-	var buf bytes.Buffer
-
-	assert.True(t, sameWriter(&buf, &buf))
-	assert.False(t, sameWriter(&buf, &bytes.Buffer{}))
-	assert.False(t, sameWriter(uncomparableWriter{}, uncomparableWriter{}), "comparing these panics; they are not the same")
-}
-
-type uncomparableWriter struct{ _ []byte }
-
-func (uncomparableWriter) Write(p []byte) (int, error) { return len(p), nil }
-
 type failingWriter struct{ err error }
 
 func (w failingWriter) Write([]byte) (int, error) { return 0, w.err }

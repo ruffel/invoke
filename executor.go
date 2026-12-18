@@ -106,8 +106,7 @@ func (e *Executor) Run(ctx context.Context, cmd Command, stdio IO, opts ...Optio
 		var watch *refusalWatch
 		if cfg.attempts > 1 {
 			watch = &refusalWatch{}
-			attemptIO.Stdout = watch.wrap(attemptIO.Stdout)
-			attemptIO.Stderr = watch.wrap(attemptIO.Stderr)
+			attemptIO.Stdout, attemptIO.Stderr = watch.wrapBoth(attemptIO.Stdout, attemptIO.Stderr)
 		}
 
 		// Redaction goes on last, so it is the first thing the command's
