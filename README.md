@@ -304,6 +304,41 @@ if errors.Is(err, invoke.ErrNotFound) {
 }
 ```
 
+### Keep a connection across a failure
+
+A provider's `Environment` is one connection, and is not made again once
+lost. `invoke.Reconnecting` wraps the call that opens one, and opens
+another when a call fails in a way that blames the connection:
+
+```go
+env, err := invoke.Reconnecting(ctx, "build-3", func(ctx context.Context) (invoke.Environment, error) {
+	return ssh.New(ctx, "build-3.example.net", ssh.WithUser("deploy") /* ... */)
+})
+if err != nil {
+	return err // the first connection is opened here, under ctx
+}
+defer env.Close()
+
+exec := invoke.NewExecutor(env, invoke.WithRetry(3, invoke.ExponentialBackoff(time.Second)))
+```
+
+The call that failed still fails; the next one reconnects, under its own
+context, so with `WithRetry` a retry is a reconnection. Calls that find
+the connection gone at the same moment share one attempt to replace it. A
+command that was running when the connection went is not run again: its
+error matches `invoke.ErrConnectionLost`, and whether it finished is not
+known.
+
+The name is put on every error, the caller's own cancellation included,
+so that among the failures of many hosts each says where it happened:
+
+```go
+var on *invoke.TargetError
+if errors.As(err, &on) {
+	log.Printf("failed on %s: %v", on.Target, on.Err)
+}
+```
+
 Runnable examples, for the core package and for each provider, are on
 [pkg.go.dev](https://pkg.go.dev/github.com/ruffel/invoke#pkg-examples).
 
@@ -450,12 +485,14 @@ way leaves the files it had already delivered, so a caller that needs the
 whole tree or none of it has to transfer it somewhere else and move it
 into place itself.
 
-**A retry does not reconnect.** An SSH `Environment` is one connection,
-made by `ssh.New` and never redialed. Once it is lost, every later call on
-it fails, and so does every retry, of a transfer as much as of a command.
-Make a new `Environment` to carry on. A transfer is safe to repeat on it; a
+**A retry does not reconnect by itself.** An SSH `Environment` is one
+connection, made by `ssh.New` and never redialed. Once it is lost, every
+later call on it fails, and so does every retry, of a transfer as much as
+of a command. Make a new `Environment` to carry on, or have
+`invoke.Reconnecting` make it. A transfer is safe to repeat on it; a
 command that was starting or running when the connection went may already
-have taken effect, and its error says so. What a retry
+have taken effect, and its error says so and matches
+`invoke.ErrConnectionLost`. What a retry
 can get past over SSH is a failure the connection survived, such as a
 server refusing one more session. Docker's calls each reach the daemon for
 themselves, so a retry there can outlast a daemon that went away and came
