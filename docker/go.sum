@@ -39,8 +39,8 @@ github.com/opencontainers/image-spec v1.1.1 h1:y0fUlFfIZhPF1W537XOLg0/fcx6zcHCJw
 github.com/opencontainers/image-spec v1.1.1/go.mod h1:qpqAh3Dmcf36wStyyWU+kCeDgrGnAve2nCC8+7h8Q0M=
 github.com/pkg/sftp v1.13.13 h1:lfbNTnT3zEilT8XxmwBBb5sdqJJBTunll5OVNCZPwrs=
 github.com/pkg/sftp v1.13.13/go.mod h1:uNkH9roSXglNJqM+glJJi+TQXQUm0fXFWqCFmT8hsN0=
-github.com/ruffel/invoke v1.4.0 h1:3tsLrfc5FK47Tc6oud+vSMj6Mn6LHyf9pInZ2fFyF1Q=
-github.com/ruffel/invoke v1.4.0/go.mod h1:/L8dO9vFIyWipCv3zHGNxt2N0L1UGns9jjoIEitTV8Q=
+github.com/ruffel/invoke v1.7.0 h1:8OptbFzk/ZDbnYvuF8fM92iWxJGeHTdDhNxiCirfdgk=
+github.com/ruffel/invoke v1.7.0/go.mod h1:/L8dO9vFIyWipCv3zHGNxt2N0L1UGns9jjoIEitTV8Q=
 github.com/skeema/knownhosts v1.3.3 h1:tiFvsjIW+xqP5cqVsod7atn/xm57OY6v9KwxB1xWUyA=
 github.com/skeema/knownhosts v1.3.3/go.mod h1:2y0ntYxeqSNxOw5pfqSVDcRyBt2FqfxhzNDPoKz/ifQ=
 github.com/stretchr/testify v1.12.1 h1:EuwCh5fleGS7H32xRwO3wRGT7DxrDhLAT6FF8MpWDWE=
