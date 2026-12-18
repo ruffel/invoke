@@ -37,6 +37,10 @@ type testServer struct {
 	listener  net.Listener
 	closeOnce sync.Once
 
+	// loginShell runs each command line in place of /bin/sh, as the
+	// login shell of the account does.
+	loginShell string
+
 	// rejectSFTP refuses the sftp subsystem, as a host with SFTP
 	// disabled does.
 	rejectSFTP bool
@@ -264,6 +268,12 @@ type serverOption func(*testServer)
 // withoutSFTP builds a server that refuses the sftp subsystem.
 func withoutSFTP() serverOption {
 	return func(s *testServer) { s.rejectSFTP = true }
+}
+
+// withLoginShell has the server run command lines with shell, as an
+// account whose login shell it is does.
+func withLoginShell(shell string) serverOption {
+	return func(s *testServer) { s.loginShell = shell }
 }
 
 // withStalledSFTP builds a server whose sftp subsystem never answers.
@@ -945,7 +955,12 @@ func (s *testServer) runExec(channel ssh.Channel, state *sessionState, command s
 		defer s.heldOnce.Do(func() { close(s.heldEnded) })
 	}
 
-	cmd := exec.Command("/bin/sh", "-c", command) //nolint:noctx // Test server runs the requested command; lifetime is the session.
+	shell := "/bin/sh"
+	if s.loginShell != "" {
+		shell = s.loginShell
+	}
+
+	cmd := exec.Command(shell, "-c", command) //nolint:noctx // Test server runs the requested command; lifetime is the session.
 
 	cmd.Env = append(append(os.Environ(), s.loginEnv...), state.env...)
 

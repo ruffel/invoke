@@ -334,7 +334,7 @@ func (e *Environment) writeRemoteFile(ctx context.Context, path, content string)
 
 		session.Stdin = strings.NewReader(content)
 
-		if err := session.Run(writeFileCommand(path)); err != nil {
+		if err := session.Run(loginLine(writeFileCommand(path))); err != nil {
 			e.removeRemoteFile(path) //nolint:contextcheck // Cleanup is detached by design; see removeRemoteFile.
 
 			return struct{}{}, &invoke.TransportError{Op: "write", Err: err}

@@ -140,7 +140,7 @@ func (e *Environment) launch(ctx context.Context, cmd invoke.Command, stdio invo
 
 	p.started = time.Now()
 
-	if err := session.Start(commandLine(cmd, prologue)); err != nil {
+	if err := session.Start(loginLine(commandLine(cmd, prologue))); err != nil {
 		_ = session.Close()
 
 		// No command this side knows of will remove the delivery file. One
