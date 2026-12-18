@@ -148,6 +148,7 @@ func TestSentinelsSurviveWrapping(t *testing.T) {
 		{name: "not supported", sentinel: invoke.ErrNotSupported},
 		{name: "not found", sentinel: invoke.ErrNotFound},
 		{name: "invalid workdir", sentinel: invoke.ErrInvalidWorkdir},
+		{name: "connection lost", sentinel: invoke.ErrConnectionLost},
 	}
 
 	for _, tt := range tests {

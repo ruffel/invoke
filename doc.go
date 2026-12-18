@@ -35,6 +35,8 @@
 //   - [TransportError] — the connection to the target failed before the
 //     command started.
 //   - [ErrNotFound], [ErrInvalidWorkdir] — it could not be started.
+//   - [ErrConnectionLost] — the connection failed under it, and whether
+//     it finished is not known.
 //   - [ErrClosed] — the process or environment was closed.
 //   - The context's own error, matching ctx.Err() — the caller canceled
 //     it.
@@ -43,9 +45,10 @@
 //   - [ErrNotSupported] — the target cannot do what was asked.
 //
 // Anything a provider cannot classify stays an ordinary error, and
-// ordinary errors are never retried. A connection lost while the command
-// was running is one of them, for the reason given below. Retrying is something a provider has
-// to earn by naming a failure as transient.
+// ordinary errors are never retried. Retrying is something a provider has
+// to earn by naming a failure as transient. A connection lost while the
+// command was running is named, as [ErrConnectionLost], and is not
+// retried either, for the reason given below.
 //
 // # Retries
 //

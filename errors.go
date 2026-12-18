@@ -35,6 +35,20 @@ var (
 	// the target.
 	ErrNotFound = errors.New("invoke: executable not found")
 
+	// ErrConnectionLost reports that the connection to the target failed
+	// under a command that had started, or may have: no exit status came
+	// back, so whether the command ran to completion is not known.
+	//
+	// It is terminal, and never retried: running the command again would
+	// run it twice if the first did take effect. That is what sets it
+	// apart from a [TransportError], which says the command did not
+	// start. What the two share is that the connection is not to be
+	// trusted with the next command.
+	//
+	// A provider whose commands each reach the target for themselves has
+	// no connection to lose in this sense, and does not return it.
+	ErrConnectionLost = errors.New("invoke: connection lost")
+
 	// ErrInvalidWorkdir reports that the requested working directory does
 	// not exist or cannot be entered on the target.
 	ErrInvalidWorkdir = errors.New("invoke: invalid working directory")

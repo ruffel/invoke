@@ -173,6 +173,9 @@ func TestWaitFailureWithoutAStatusIsTerminal(t *testing.T) {
 			assert.ErrorContains(t, err, "may or may not",
 				"the error does not report the outcome as unknown")
 
+			assert.ErrorIs(t, err, invoke.ErrConnectionLost,
+				"a caller must be able to tell a lost connection without reading the message")
+
 			assert.Equal(t, -1, result.ExitCode, "an unknown outcome must not carry a real-looking exit code")
 		})
 	}
