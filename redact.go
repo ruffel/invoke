@@ -274,21 +274,6 @@ func (r *redactor) spans(data []byte) []span {
 	return merged
 }
 
-// sameWriter reports whether a and b are the same writer. Writers of a
-// type that cannot be compared are never the same.
-func sameWriter(a, b io.Writer) bool {
-	same := false
-
-	func() {
-		// Comparing two values of one uncomparable type panics.
-		defer func() { _ = recover() }()
-
-		same = a == b
-	}()
-
-	return same
-}
-
 // serialWriter lets one write through at a time.
 type serialWriter struct {
 	mu sync.Mutex
