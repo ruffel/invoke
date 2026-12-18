@@ -340,8 +340,11 @@ func classifyStartFailure(err error) error {
 		return &invoke.TransportError{Op: "start", Err: errors.New("the server refused to run the command")}
 	}
 
-	return fmt.Errorf("ssh: start: the connection failed before the server confirmed the command started, "+
-		"so it may or may not be running: %w", err)
+	return &lostError{
+		msg: "ssh: start: the connection failed before the server confirmed the command started, " +
+			"so it may or may not be running",
+		err: err,
+	}
 }
 
 // abandon ends a command that started after its caller stopped waiting
@@ -494,10 +497,26 @@ func (p *process) attribute(err error, sig invoke.Signal, signaled bool, duratio
 	// an arbitrary command. File transfers classify the same outage as
 	// retryable because their delivery is atomic; commands have no such
 	// guarantee, and the caller must decide.
-	return invoke.Result{ExitCode: -1, Duration: duration},
-		fmt.Errorf("ssh: wait: the connection ended before the remote command reported a status, "+
-			"so it may or may not have run to completion: %w", err)
+	return invoke.Result{ExitCode: -1, Duration: duration}, &lostError{
+		msg: "ssh: wait: the connection ended before the remote command reported a status, " +
+			"so it may or may not have run to completion",
+		err: err,
+	}
 }
+
+// lostError reports a connection that failed under a command whose
+// outcome is therefore unknown. Its message is the provider's own, which
+// says what is and is not known; it matches [invoke.ErrConnectionLost] as
+// well as the failure it carries, so a caller can tell this from every
+// other terminal error without reading the message.
+type lostError struct {
+	msg string
+	err error
+}
+
+func (e *lostError) Error() string { return e.msg + ": " + e.err.Error() }
+
+func (e *lostError) Unwrap() []error { return []error{e.err, invoke.ErrConnectionLost} }
 
 // waitSignal reports the signal a session-wait error attributes the
 // command's death to, and whether it named one at all.

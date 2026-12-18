@@ -101,7 +101,7 @@ func terminal(err error) bool {
 		return true
 	}
 
-	for _, sentinel := range []error{ErrClosed, ErrNotFound, ErrNotSupported, ErrInvalidWorkdir} {
+	for _, sentinel := range []error{ErrClosed, ErrNotFound, ErrNotSupported, ErrInvalidWorkdir, ErrConnectionLost} {
 		if errors.Is(err, sentinel) {
 			return true
 		}

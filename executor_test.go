@@ -198,6 +198,7 @@ func TestTerminalOutcomeWrappedInTransportIsNotRetried(t *testing.T) {
 		{name: "not found", inner: fmt.Errorf("x: %w", invoke.ErrNotFound)},
 		{name: "unsupported", inner: fmt.Errorf("x: %w", invoke.ErrNotSupported)},
 		{name: "invalid workdir", inner: fmt.Errorf("x: %w", invoke.ErrInvalidWorkdir)},
+		{name: "connection lost", inner: fmt.Errorf("x: %w", invoke.ErrConnectionLost)},
 	}
 
 	for _, tt := range tests {

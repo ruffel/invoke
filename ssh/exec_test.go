@@ -779,4 +779,5 @@ func TestALostStartReplyIsNotRetryable(t *testing.T) {
 
 	assert.NotErrorAs(t, err, &transportErr, "the command may have started, so the failure must not be retryable")
 	assert.ErrorContains(t, err, "may or may not", "the error must say the outcome is unknown")
+	assert.ErrorIs(t, err, invoke.ErrConnectionLost, "and name itself as a lost connection")
 }

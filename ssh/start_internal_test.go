@@ -31,4 +31,6 @@ func TestClassifyStartFailure(t *testing.T) {
 	assert.NotErrorAs(t, lost, &transportErr, "a command whose start was never confirmed may be running")
 	assert.ErrorIs(t, lost, io.EOF, "the cause must stay available")
 	assert.ErrorContains(t, lost, "may or may not")
+	assert.ErrorIs(t, lost, invoke.ErrConnectionLost, "a lost connection must be matchable")
+	assert.NotErrorIs(t, refused, invoke.ErrConnectionLost, "a refusal is not one: the connection answered")
 }
