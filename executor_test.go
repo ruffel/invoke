@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -935,6 +936,64 @@ func TestLinesDeliversEachLine(t *testing.T) {
 
 	assert.Equal(t, 0, res.ExitCode)
 	assert.Equal(t, []string{"a", "b", "c"}, lines)
+}
+
+// TestLinesHandsACallbackThatDidNotReturnToItsCaller checks the two ways
+// onLine can end without returning both reach the goroutine that called
+// Lines, and that the command is stopped first.
+//
+// The command prints a line and then sleeps for longer than the test may
+// take, so Lines returning at all shows it was stopped.
+func TestLinesHandsACallbackThatDidNotReturnToItsCaller(t *testing.T) {
+	t.Parallel()
+
+	cmd := invoke.Shell("echo ready; sleep 300")
+
+	t.Run("a panic is raised again from Lines", func(t *testing.T) {
+		t.Parallel()
+
+		env, err := local.New()
+		require.NoError(t, err)
+
+		t.Cleanup(func() { _ = env.Close() })
+
+		exec := invoke.NewExecutor(env)
+
+		assert.PanicsWithValue(t, "the callback gave up", func() {
+			_, _ = exec.Lines(t.Context(), cmd, func(string) { panic("the callback gave up") })
+		})
+	})
+
+	t.Run("ending the goroutine ends the caller's", func(t *testing.T) {
+		t.Parallel()
+
+		env, err := local.New()
+		require.NoError(t, err)
+
+		t.Cleanup(func() { _ = env.Close() })
+
+		exec := invoke.NewExecutor(env)
+
+		ended := make(chan struct{})
+		returned := false
+
+		go func() {
+			defer close(ended)
+
+			// What a failing test's FailNow does, from onLine.
+			_, _ = exec.Lines(t.Context(), cmd, func(string) { runtime.Goexit() })
+
+			returned = true
+		}()
+
+		select {
+		case <-ended:
+		case <-time.After(30 * time.Second):
+			t.Fatal("Lines never came back after its callback ended the goroutine it ran on")
+		}
+
+		assert.False(t, returned, "Lines returned, so its caller carried on past a test that had ended")
+	})
 }
 
 func TestLinesFailsALineTooLongRatherThanHanging(t *testing.T) {
