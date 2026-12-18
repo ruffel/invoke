@@ -3,6 +3,7 @@ package invoke
 import (
 	"bytes"
 	"errors"
+	"io"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -150,6 +151,38 @@ func TestRedactorReportsTheWritersError(t *testing.T) {
 	require.NoError(t, err, "a held write has reached no writer yet")
 	require.ErrorIs(t, held.Flush(), refused)
 }
+
+func TestRedactorReportsAShortWrite(t *testing.T) {
+	t.Parallel()
+
+	var cfg execConfig
+
+	WithRedact("secret")(&cfg)
+
+	r := newRedactor(shortWriter{}, cfg.secrets)
+
+	_, err := r.Write([]byte("plain text"))
+	require.ErrorIs(t, err, io.ErrShortWrite, "output a writer dropped without saying so must not pass for written")
+}
+
+// shortWriter takes one byte less than it is given, and says nothing.
+type shortWriter struct{}
+
+func (shortWriter) Write(p []byte) (int, error) { return len(p) - 1, nil }
+
+func TestSameWriterToleratesTypesThatCannotBeCompared(t *testing.T) {
+	t.Parallel()
+
+	var buf bytes.Buffer
+
+	assert.True(t, sameWriter(&buf, &buf))
+	assert.False(t, sameWriter(&buf, &bytes.Buffer{}))
+	assert.False(t, sameWriter(uncomparableWriter{}, uncomparableWriter{}), "comparing these panics; they are not the same")
+}
+
+type uncomparableWriter struct{ _ []byte }
+
+func (uncomparableWriter) Write(p []byte) (int, error) { return len(p), nil }
 
 type failingWriter struct{ err error }
 

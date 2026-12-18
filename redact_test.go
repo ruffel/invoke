@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/ruffel/invoke"
+	"github.com/ruffel/invoke/local"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -173,4 +174,37 @@ func TestRedactIsPerAttempt(t *testing.T) {
 		invoke.WithRetry(2, nil), invoke.WithRedact(redactSecret))
 	require.NoError(t, err)
 	assert.Equal(t, redactSecret[len(half):]+" ok", text)
+}
+
+func TestRedactKeepsOneWriterSafeForBothStreams(t *testing.T) {
+	t.Parallel()
+
+	// A buffer given as both streams is written from one place by a
+	// provider that can see it is one writer. Redaction puts a wrapper
+	// on each stream, so it has to keep the buffer safe itself: under
+	// the race detector, two unguarded writers fail this test.
+	env, err := local.New()
+	require.NoError(t, err)
+
+	t.Cleanup(func() { _ = env.Close() })
+
+	script := `i=0; while [ $i -lt 200 ]; do echo out-` + redactSecret + `; echo err-` + redactSecret + ` >&2; i=$((i+1)); done`
+
+	for name, opts := range map[string][]invoke.Option{
+		"alone":      {invoke.WithRedact(redactSecret)},
+		"with retry": {invoke.WithRedact(redactSecret), invoke.WithRetry(2, nil)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var both bytes.Buffer
+
+			_, err := invoke.Run(t.Context(), env, invoke.Shell(script), invoke.IO{Stdout: &both, Stderr: &both}, opts...)
+			require.NoError(t, err)
+
+			assert.Equal(t, 200, strings.Count(both.String(), "out-[redacted]\n"), "every line of standard output arrives whole")
+			assert.Equal(t, 200, strings.Count(both.String(), "err-[redacted]\n"), "and every line of standard error")
+			assert.NotContains(t, both.String(), redactSecret)
+		})
+	}
 }
