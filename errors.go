@@ -193,6 +193,10 @@ func (e *TransportError) Unwrap() error {
 //	    log.Printf("failed on %s", on.Target)
 //	}
 //
+// An error an [Executor] makes for itself, rather than receiving from the
+// environment, carries no TargetError: an option it rejects, a line too
+// long for [Executor.Lines], or redacted output it could not deliver.
+//
 // It adds the name and nothing else. The error it carries is reached by
 // errors.Is and errors.As as before, so it belongs to whichever family
 // that error does.

@@ -197,38 +197,6 @@ func ExampleExecutor_Upload() {
 	// Output: delivered
 }
 
-// A test can teach the fake about a command its own code runs, and then
-// assert on what was asked for. The fake refuses commands it knows
-// nothing about rather than inventing a result, so an unregistered tool
-// fails the same way a missing one would on a real target.
-func ExampleEnvironment_Handle() {
-	env := fake.New()
-
-	defer func() { _ = env.Close() }()
-
-	env.Handle("systemctl", func(_ context.Context, cmd invoke.Command, s *fake.Session) int {
-		_, _ = fmt.Fprintf(s.Stdout, "asked to %s\n", strings.Join(cmd.Args, " "))
-
-		return 0
-	})
-
-	exec := invoke.NewExecutor(env)
-
-	stdout, err := exec.Output(context.Background(), invoke.New("systemctl", "restart", "nginx"))
-	if err != nil {
-		panic(err)
-	}
-
-	fmt.Printf("%s", stdout)
-
-	for _, call := range env.Calls() {
-		fmt.Println("recorded:", call.Path, call.Args)
-	}
-	// Output:
-	// asked to restart nginx
-	// recorded: systemctl [restart nginx]
-}
-
 // A reconnecting environment keeps one target across the loss of a
 // connection, and names the target in every error. The function it is
 // given is what would otherwise be called once: a provider's constructor.

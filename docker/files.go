@@ -140,7 +140,7 @@ func (e *Environment) download(ctx context.Context, remotePath, localPath string
 	// names a missing path as the other providers do.
 	if stat, err := e.client.ContainerStatPath(ctx, e.id, client.ContainerStatPathOptions{Path: src}); err == nil &&
 		stat.Stat.Mode&os.ModeSymlink != 0 && stat.Stat.LinkTarget != "" {
-		src = path.Clean(stat.Stat.LinkTarget)
+		src = linkDestination(src, stat.Stat.LinkTarget)
 	}
 
 	if localPath != "" && os.IsPathSeparator(localPath[len(localPath)-1]) && filepath.Clean(localPath) != localPath {
@@ -183,6 +183,19 @@ func (e *Environment) download(ctx context.Context, remotePath, localPath string
 	}
 
 	return nil
+}
+
+// linkDestination is the path a link at link leads to, given its target.
+//
+// Docker's daemon reports the target resolved, as an absolute path. A
+// daemon that reports it as the link holds it may give a relative one,
+// which leads from the link's own directory, not from the root.
+func linkDestination(link, target string) string {
+	if path.IsAbs(target) {
+		return path.Clean(target)
+	}
+
+	return path.Join(path.Dir(link), target)
 }
 
 // removeStaging removes a download's staging directory and whatever is

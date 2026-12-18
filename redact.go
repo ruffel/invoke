@@ -34,6 +34,9 @@ const redactedMark = "[redacted]"
 //
 // Only the exact bytes are matched. A command that prints a secret
 // encoded, escaped or wrapped across lines has printed something else.
+// So has one printing to a terminal ([IO].TTY): the terminal turns each
+// newline into a carriage return and a newline, so a secret that holds a
+// newline is not found there.
 //
 // Output goes through the Executor to be read, so a Stdout or Stderr that
 // is an *os.File is no longer handed to the command directly.
