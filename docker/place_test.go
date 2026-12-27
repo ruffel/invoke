@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -270,4 +271,32 @@ func TestPlaceArrivalStopsWhenCanceled(t *testing.T) {
 
 	_, err := os.Stat(filepath.Join(dst, "a.txt"))
 	assert.True(t, os.IsNotExist(err), "nothing lands once the merge is canceled")
+}
+
+// TestPlaceArrivalReportsADirectoryItCouldNotClose checks a merge that
+// failed and then could not put a directory's mode back reports both.
+func TestPlaceArrivalReportsADirectoryItCouldNotClose(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	src := filepath.Join(dir, "staging", "tree")
+	writePlaceFixture(t, filepath.Join(src, "a.txt"), "a")
+
+	dst := filepath.Join(dir, "dest")
+	require.NoError(t, os.Mkdir(dst, 0o755))
+	require.NoError(t, os.Chmod(dst, 0o555))
+
+	planted := errors.New("planted rename failure")
+
+	// The directory goes as the move into it fails, so there is nothing
+	// left to put a mode on.
+	err := placer{rename: func(string, string) error {
+		require.NoError(t, os.Remove(dst))
+
+		return planted
+	}}.arrive(t.Context(), src, dst)
+
+	require.ErrorIs(t, err, planted, "the cause must survive")
+	require.ErrorIs(t, err, os.ErrNotExist, "the failure to restore the mode must be reported")
+	assert.ErrorContains(t, err, dst)
 }

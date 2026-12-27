@@ -121,8 +121,12 @@ func (p placer) mergeDir(ctx context.Context, src, dst string, mode fs.FileMode)
 	}
 
 	defer func() {
-		if restoreErr := restore(); err == nil {
+		switch restoreErr := restore(); {
+		case restoreErr == nil:
+		case err == nil:
 			err = restoreErr
+		default:
+			err = fmt.Errorf("%w (and restoring the mode of directory %q: %w)", err, dst, restoreErr)
 		}
 	}()
 

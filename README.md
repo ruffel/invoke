@@ -497,7 +497,9 @@ A file that was being written when an SSH connection was lost leaves a
 temporary file, named `.invoke-` and a random suffix, beside its
 destination: the connection that would have removed it is the one that
 went. The error names each one. Nothing removes them later, and a retry
-that succeeds does not report them.
+that succeeds does not report them. A read-only directory that was open
+for writing stays writable in the same way, and a later transfer keeps
+the mode it finds.
 
 **A retry does not reconnect by itself.** An SSH `Environment` is one
 connection, made by `ssh.New` and never redialed. Once it is lost, every

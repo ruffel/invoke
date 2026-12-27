@@ -397,12 +397,14 @@ func resolveExisting(fsys FS, path string) string {
 // A directory it creates is given its source's mode at once, and one that
 // was already there keeps its own, as cp leaves it: the caller asked for a
 // tree to be merged into it, not for it to be changed. Creating with the
-// final mode is what makes that safe to repeat, since a directory an
+// final mode is what lets that be repeated, since a directory an
 // interrupted transfer made already has the mode a second one leaves.
 //
 // Either kind may deny its owner the access that writing into it needs.
 // That one is opened while the tree is copied, and given its own mode back
-// afterward, deepest first, whether the copy succeeded or not.
+// afterward, deepest first, whether the copy succeeded or not. Losing the
+// connection first leaves it open, which the error says: a later transfer
+// cannot tell that from a mode somebody chose, and will keep it.
 func (e endpoints) copyTree(ctx context.Context, absSrc, absDst string, cfg invoke.TransferConfig) error {
 	realRoot, err := e.src.Resolve(absSrc)
 	if err != nil {
@@ -425,6 +427,10 @@ func (e endpoints) copyTree(ctx context.Context, absSrc, absDst string, cfg invo
 	copyErr := e.copyChildren(ctx, absSrc, absDst, realRoot, cfg, &closing)
 	closeErr := e.closeDirs(closing)
 
+	if copyErr != nil && closeErr != nil {
+		return fmt.Errorf("%w (and %w)", copyErr, closeErr)
+	}
+
 	if copyErr != nil {
 		return copyErr
 	}
@@ -433,20 +439,37 @@ func (e endpoints) copyTree(ctx context.Context, absSrc, absDst string, cfg invo
 }
 
 // closeDirs gives the directories opened for writing the modes they are to
-// be left with. Every one is tried, whatever becomes of the others, and
-// the first failure is reported.
+// be left with. Every one is tried, whatever becomes of the others. The
+// first failure is reported, with how many more there were: a transport's
+// own error need not name the directory, and one lost connection fails
+// them all alike.
 func (e endpoints) closeDirs(closing []dirMode) error {
-	var first error
+	var (
+		first  error
+		path   string
+		failed int
+	)
 
 	// Deepest entries first, so restoring a read-only mode on a parent
 	// cannot break a child's chmod.
 	for i := len(closing) - 1; i >= 0; i-- {
-		if err := e.dst.Chmod(closing[i].path, closing[i].mode); err != nil && first == nil {
-			first = err
+		if err := e.dst.Chmod(closing[i].path, closing[i].mode); err != nil {
+			if failed == 0 {
+				first, path = err, closing[i].path
+			}
+
+			failed++
 		}
 	}
 
-	return first
+	switch failed {
+	case 0:
+		return nil
+	case 1:
+		return fmt.Errorf("restoring the mode of directory %q: %w", path, first)
+	default:
+		return fmt.Errorf("restoring the mode of directory %q and %d more: %w", path, failed-1, first)
+	}
 }
 
 // copyChildren copies everything beneath a tree's root, returning once

@@ -1,6 +1,7 @@
 package transfer_test
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -135,4 +136,35 @@ func (f *reportedModeFS) Stat(p string) (fs.FileInfo, error) {
 	}
 
 	return modeInfo{FileInfo: info, mode: fs.ModeDir | f.mode}, nil
+}
+
+// stuckOpenFS lets a directory be opened and then refuses to close it, as
+// a side whose connection went in between does.
+type stuckOpenFS struct {
+	transfer.HostFS
+}
+
+var errStuck = errors.New("planted chmod failure")
+
+func (f stuckOpenFS) Chmod(p string, mode fs.FileMode) error {
+	if mode&0o200 == 0 {
+		return errStuck
+	}
+
+	return f.HostFS.Chmod(p, mode)
+}
+
+// TestADirectoryLeftOpenIsReportedBesideTheFailure checks a failed merge
+// that could not close a directory either says both: what went wrong, and
+// which directory is now more open than it was.
+func TestADirectoryLeftOpenIsReportedBesideTheFailure(t *testing.T) {
+	t.Parallel()
+
+	srcDir, dstDir := lockedTree(t)
+	src := failingOpenFS{failPath: filepath.Join(srcDir, "locked", "f.txt")}
+
+	err := transfer.Copy(t.Context(), src, srcDir, stuckOpenFS{}, dstDir, invoke.TransferConfig{})
+	require.ErrorIs(t, err, errPlanted, "the cause must survive")
+	require.ErrorIs(t, err, errStuck, "the directory left open must be reported")
+	assert.ErrorContains(t, err, filepath.Join(dstDir, "locked"), "and named")
 }
