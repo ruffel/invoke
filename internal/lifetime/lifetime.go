@@ -116,7 +116,7 @@ func (l *Lifetime) Enter(ctx context.Context) (context.Context, func(), error) {
 
 	l.ops.Add(1)
 
-	opCtx, cancel := context.WithCancelCause(ctx)
+	opCtx, cancel := context.WithCancelCause(context.WithValue(ctx, lifeKey{}, l.ctx))
 	stop := context.AfterFunc(l.ctx, func() { cancel(context.Cause(l.ctx)) })
 
 	return opCtx, func() {
@@ -183,6 +183,10 @@ func (l *Lifetime) CloseWith(teardown func() error) error {
 
 	l.closed = true
 
+	// Canceled before the lock goes, so nobody can be refused by an
+	// Environment whose operations could still end as if it were open.
+	l.cancel(invoke.ErrClosed)
+
 	procs := make([]io.Closer, 0, len(l.procs))
 	for p := range l.procs {
 		procs = append(procs, p)
@@ -193,7 +197,6 @@ func (l *Lifetime) CloseWith(teardown func() error) error {
 	// Released however the teardown ends, or a later Close waits forever.
 	defer close(l.ended)
 
-	l.cancel(invoke.ErrClosed)
 	l.ops.Wait()
 
 	for _, p := range procs {
@@ -207,8 +210,20 @@ func (l *Lifetime) CloseWith(teardown func() error) error {
 	return teardown()
 }
 
+// lifeKey finds, in an operation's context, the Environment's own.
+type lifeKey struct{}
+
 // Ended reports whether ctx, from Enter, ended because the Environment
 // closed rather than because the caller stopped.
+//
+// The Environment's end reaches ctx a moment after it comes about, so when
+// ctx has not ended at all the Environment's own context is asked.
 func Ended(ctx context.Context) bool {
-	return errors.Is(context.Cause(ctx), invoke.ErrClosed)
+	cause := context.Cause(ctx)
+
+	if life, ok := ctx.Value(lifeKey{}).(context.Context); ok && cause == nil {
+		cause = context.Cause(life) //nolint:contextcheck // The Environment's own context, which is the one being asked about.
+	}
+
+	return errors.Is(cause, invoke.ErrClosed)
 }

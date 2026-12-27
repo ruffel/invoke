@@ -53,7 +53,7 @@ categories:
     when:
       labels: ['chore']
 
-change-template: '- $TITLE (#$NUMBER)'
+change-template: '- $CHANGE_TITLE ($CHANGE_REFERENCE)'
 
 # A title carrying markdown of its own would otherwise render as markdown.
 change-title-escapes: '\<*_&'

@@ -325,7 +325,7 @@ func coreOneWriterTakesBothStreams() TestCase {
 			script := "dd if=/dev/zero bs=1024 count=256 2>/dev/null & " +
 				"dd if=/dev/zero bs=1024 count=256 1>&2 2>/dev/null; wait"
 
-			both := &exclusiveWriter{}
+			both := &exclusiveWriter{second: make(chan struct{})}
 
 			proc, err := env.Start(t.Context(), invoke.Shell(script), invoke.IO{Stdout: both, Stderr: both})
 			if errors.Is(err, invoke.ErrNotSupported) {
@@ -350,22 +350,38 @@ func coreOneWriterTakesBothStreams() TestCase {
 type exclusiveWriter struct {
 	mu         sync.Mutex
 	buf        bytes.Buffer
+	waited     bool
 	overlapped atomic.Bool
+
+	// second closes when a Write arrives during another.
+	second chan struct{}
+	once   sync.Once
 }
 
-// exclusiveWriterHold is how long each Write is held.
-const exclusiveWriterHold = 50 * time.Microsecond
+// exclusiveWriterHold is how long the first Write waits for a second to
+// arrive. Neither stream fits in a pipe, so while one Write is held both
+// halves of the command are still there to be read from, and a provider
+// that copies them separately has this long to bring the other. A shorter
+// hold on every Write left it to chance on a busy machine.
+const exclusiveWriterHold = 500 * time.Millisecond
 
 func (w *exclusiveWriter) Write(p []byte) (int, error) {
 	if !w.mu.TryLock() {
 		w.overlapped.Store(true)
+		w.once.Do(func() { close(w.second) })
 		w.mu.Lock()
 	}
 
 	defer w.mu.Unlock()
 
-	// Held a moment, so a second writer has the time to arrive.
-	time.Sleep(exclusiveWriterHold)
+	if !w.waited {
+		w.waited = true
+
+		select {
+		case <-w.second:
+		case <-time.After(exclusiveWriterHold):
+		}
+	}
 
 	return w.buf.Write(p)
 }
