@@ -281,8 +281,8 @@ type treeContext struct {
 	// boundary for SymlinkFollow.
 	realRoot string
 
-	// pool, when non-nil, runs file copies concurrently; nil keeps the
-	// walk strictly sequential.
+	// pool, when non-nil, runs copies and walks concurrently; nil keeps
+	// the transfer strictly sequential.
 	pool *copyPool
 }
 
@@ -297,18 +297,28 @@ func (t treeContext) walkContext(ctx context.Context) context.Context {
 	return t.pool.ctx
 }
 
-// dispatch runs one file copy: inline when the transfer is sequential,
-// on the worker pool when it is not. A pooled copy's failure surfaces
-// through the walk's context and the pool's own error, not through this
-// return value.
-func (t treeContext) dispatch(ctx context.Context, task func(context.Context) error) error {
+// dispatch runs the copy of one entry of the given size: inline when the
+// transfer is sequential, on the worker pool when it is not. A pooled
+// copy's failure surfaces through the walk's context and the pool's own
+// error, not through this return value.
+func (t treeContext) dispatch(ctx context.Context, size int64, task func(context.Context) error) error {
 	if t.pool == nil {
 		return task(ctx)
 	}
 
-	t.pool.submit(task)
+	t.pool.submit(size, task)
 
 	return nil
+}
+
+// fork walks one directory: inline when the transfer is sequential, and
+// beside its siblings when it is not. See [copyPool.fork].
+func (t treeContext) fork(walk func() error) error {
+	if t.pool == nil {
+		return walk()
+	}
+
+	return t.pool.fork(walk)
 }
 
 // dirMode records the mode a directory is to be left with, for one that
@@ -316,6 +326,22 @@ func (t treeContext) dispatch(ctx context.Context, task func(context.Context) er
 type dirMode struct {
 	path string
 	mode fs.FileMode
+}
+
+// closingDirs collects the directories to be closed, from however many are
+// being walked. A directory is added before anything beneath it is, since
+// it is walked only once it is ready to be, so going backward through dirs
+// always meets a child before its parent.
+type closingDirs struct {
+	mu   sync.Mutex
+	dirs []dirMode
+}
+
+func (c *closingDirs) add(dir dirMode) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	c.dirs = append(c.dirs, dir)
 }
 
 const (
@@ -420,14 +446,14 @@ func (e endpoints) copyTree(ctx context.Context, absSrc, absDst string, cfg invo
 		return err
 	}
 
-	var closing []dirMode
+	var closing closingDirs
 
 	copyErr := e.makeRoot(absDst, rootInfo.Mode().Perm(), &closing)
 	if copyErr == nil {
 		copyErr = e.copyChildren(ctx, absSrc, absDst, realRoot, cfg, &closing)
 	}
 
-	if closeErr := e.closeDirs(closing); closeErr != nil {
+	if closeErr := e.closeDirs(closing.dirs); closeErr != nil {
 		return &residue.Error{Err: copyErr, Left: closeErr}
 	}
 
@@ -470,11 +496,11 @@ func (e endpoints) closeDirs(closing []dirMode) error {
 
 // copyChildren copies everything beneath a tree's root, returning once
 // every copy it started has finished or unwound.
-func (e endpoints) copyChildren(ctx context.Context, absSrc, absDst, realRoot string, cfg invoke.TransferConfig, closing *[]dirMode) error {
+func (e endpoints) copyChildren(ctx context.Context, absSrc, absDst, realRoot string, cfg invoke.TransferConfig, closing *closingDirs) error {
 	tctx := treeContext{cfg: cfg, realRoot: realRoot}
 
-	if workers := treeWorkers(cfg, e.src, e.dst); workers > 1 {
-		tctx.pool = newCopyPool(ctx, workers)
+	if width := treeConcurrency(cfg, e.src, e.dst); width.Entries > 1 {
+		tctx.pool = newCopyPool(ctx, width)
 	}
 
 	walkErr := e.walk(tctx.walkContext(ctx), absSrc, absDst, "", closing, tctx)
@@ -507,7 +533,7 @@ func (e endpoints) copyChildren(ctx context.Context, absSrc, absDst, realRoot st
 
 // walk copies the children of srcDir into dstDir, recording in closing
 // each directory it had to open for writing.
-func (e endpoints) walk(ctx context.Context, srcDir, dstDir, rel string, closing *[]dirMode, tctx treeContext) error {
+func (e endpoints) walk(ctx context.Context, srcDir, dstDir, rel string, closing *closingDirs, tctx treeContext) error {
 	entries, err := e.src.ReadDir(srcDir)
 	if err != nil {
 		return err
@@ -529,11 +555,13 @@ func (e endpoints) walk(ctx context.Context, srcDir, dstDir, rel string, closing
 		}
 
 		if info.IsDir() {
-			if err := e.makeChildDir(dstPath, info.Mode().Perm(), closing); err != nil {
-				return err
-			}
+			if err := tctx.fork(func() error {
+				if err := e.makeChildDir(dstPath, info.Mode().Perm(), closing); err != nil {
+					return err
+				}
 
-			if err := e.walk(ctx, srcPath, dstPath, entryRel, closing, tctx); err != nil {
+				return e.walk(ctx, srcPath, dstPath, entryRel, closing, tctx)
+			}); err != nil {
 				return err
 			}
 
@@ -576,9 +604,9 @@ func (e endpoints) checkContained(srcDir, srcPath, dstDir, dstPath, name string)
 // createdDir gives a directory just made its source's mode, by chmod so
 // that no umask narrows it. What its owner needs to fill it is allowed
 // until the tree has been copied.
-func (e endpoints) createdDir(target string, mode fs.FileMode, closing *[]dirMode) error {
+func (e endpoints) createdDir(target string, mode fs.FileMode, closing *closingDirs) error {
 	if mode&ownerAccess != ownerAccess {
-		*closing = append(*closing, dirMode{path: target, mode: mode})
+		closing.add(dirMode{path: target, mode: mode})
 	}
 
 	return e.dst.Chmod(target, mode|ownerAccess)
@@ -592,7 +620,7 @@ func (e endpoints) createdDir(target string, mode fs.FileMode, closing *[]dirMod
 // it, so the writes are left to answer that. Any other failure may be an
 // answer that was lost on the way back from a change that was made, so the
 // directory is still to be closed.
-func (e endpoints) existingDir(target string, info fs.FileInfo, closing *[]dirMode) error {
+func (e endpoints) existingDir(target string, info fs.FileInfo, closing *closingDirs) error {
 	mode := info.Mode() & modeBits
 	if mode&ownerAccess == ownerAccess {
 		return nil
@@ -603,7 +631,7 @@ func (e endpoints) existingDir(target string, info fs.FileInfo, closing *[]dirMo
 		return nil
 	}
 
-	*closing = append(*closing, dirMode{path: target, mode: mode})
+	closing.add(dirMode{path: target, mode: mode})
 
 	return err
 }
@@ -615,7 +643,7 @@ func (e endpoints) existingDir(target string, info fs.FileInfo, closing *[]dirMo
 // this path, so where it leads is the caller's own choice — pointing a
 // stable name at the current release directory is the ordinary way to
 // deploy, and refusing it would break that.
-func (e endpoints) makeRoot(target string, mode fs.FileMode, closing *[]dirMode) error {
+func (e endpoints) makeRoot(target string, mode fs.FileMode, closing *closingDirs) error {
 	if err := e.dst.Mkdir(target); err != nil {
 		if info, statErr := e.dst.Stat(target); statErr == nil && info.IsDir() {
 			return e.existingDir(target, info, closing)
@@ -642,7 +670,7 @@ func (e endpoints) makeRoot(target string, mode fs.FileMode, closing *[]dirMode)
 // against one substituted between this check and the write that follows;
 // that needs the resolution and the write to be one operation, which the
 // FS abstraction does not currently express.
-func (e endpoints) makeChildDir(target string, mode fs.FileMode, closing *[]dirMode) error {
+func (e endpoints) makeChildDir(target string, mode fs.FileMode, closing *closingDirs) error {
 	mkdirErr := e.dst.Mkdir(target)
 	if mkdirErr == nil {
 		return e.createdDir(target, mode, closing)
@@ -677,20 +705,22 @@ func (e endpoints) copyEntry(ctx context.Context, src, dst, rel string, info fs.
 	case invoke.CopyContent:
 		mode := info.Mode().Perm()
 
-		return tctx.dispatch(ctx, func(taskCtx context.Context) error {
+		return tctx.dispatch(ctx, info.Size(), func(taskCtx context.Context) error {
 			return e.copyFile(taskCtx, src, dst, rel, mode, tctx.cfg)
 		})
 
 	case invoke.PreserveLink:
-		linkTarget, err := e.src.Readlink(src)
-		if err != nil {
-			return err
-		}
+		return tctx.dispatch(ctx, 0, func(context.Context) error {
+			linkTarget, err := e.src.Readlink(src)
+			if err != nil {
+				return err
+			}
 
-		return e.replaceWithSymlink(linkTarget, dst)
+			return e.replaceWithSymlink(linkTarget, dst)
+		})
 
 	case invoke.FollowLink:
-		return tctx.dispatch(ctx, func(taskCtx context.Context) error {
+		return tctx.dispatch(ctx, unknownSize, func(taskCtx context.Context) error {
 			return e.followSymlink(taskCtx, src, dst, rel, tctx)
 		})
 

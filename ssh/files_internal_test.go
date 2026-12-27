@@ -22,7 +22,7 @@ func TestSFTPSideAdvertisesConcurrency(t *testing.T) {
 
 	var hinter transfer.ConcurrencyHinter = sftpFS{}
 
-	assert.Greater(t, hinter.CopyConcurrency(), 1,
+	assert.Greater(t, hinter.CopyConcurrency().Entries, 1,
 		"the SFTP side must prefer copying several files at once; its per-file cost is round trips")
 }
 

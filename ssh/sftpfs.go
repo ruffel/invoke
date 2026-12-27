@@ -22,9 +22,11 @@ const (
 	// link cycle on the remote host terminates.
 	maxSymlinkHops = 32
 
-	// sftpCopyConcurrency is how many files a tree transfer copies at
-	// once over SFTP unless the caller chose otherwise.
-	sftpCopyConcurrency = 8
+	// sftpCopyConcurrency is how many entries a tree transfer copies at
+	// once over SFTP unless the caller chose otherwise, and
+	// sftpLargeConcurrency how many of them may be large files.
+	sftpCopyConcurrency  = 64
+	sftpLargeConcurrency = 8
 )
 
 // errTooManyLinks reports a symlink cycle or an excessively deep chain.
@@ -89,13 +91,17 @@ func (f sftpFS) EndsInSeparator(p string) bool {
 // CopyConcurrency prefers overlapping per-file round-trip chains: every
 // file in a tree pays a serialized run of metadata round trips — open,
 // chmod, write, fsync, close, rename — and between two files the server
-// otherwise sits idle for the latency of each. Eight keeps it busy
-// without deep queues, because the other resources are already spoken
-// for: OpenSSH's sftp-server executes requests serially in one process,
-// and every file shares the one SSH channel's flow-control window, so
-// wider pools stop paying once the idle gaps are gone.
-func (f sftpFS) CopyConcurrency() int {
-	return sftpCopyConcurrency
+// otherwise sits idle for the latency of each. How many it takes to keep
+// it busy depends on that latency: a few are enough on a local network,
+// and 64 still pays at 50 ms. More than are needed cost next to nothing,
+// since OpenSSH's sftp-server executes requests serially in one process
+// and the rest only queue.
+//
+// Large files are another matter. A few fill the one SSH channel's
+// flow-control window that every file shares, and each buffers what it has
+// in flight, so they are held to eight.
+func (f sftpFS) CopyConcurrency() transfer.Concurrency {
+	return transfer.Concurrency{Entries: sftpCopyConcurrency, Large: sftpLargeConcurrency}
 }
 
 // Lstat stats p without following a trailing symlink.
