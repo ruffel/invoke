@@ -37,6 +37,19 @@ type ReadFile interface {
 	Stat() (fs.FileInfo, error)
 }
 
+// LeftoverError is what [DataFS.CreateExclusive] fails with when it created
+// the file and could then neither finish preparing it nor remove it.
+type LeftoverError struct {
+	// Path is the file left behind.
+	Path string
+
+	// Err is why the file could not be prepared.
+	Err error
+}
+
+func (e *LeftoverError) Error() string { return e.Err.Error() }
+func (e *LeftoverError) Unwrap() error { return e.Err }
+
 // WriteFile is an exclusively created destination file being filled.
 type WriteFile interface {
 	io.WriteCloser
@@ -80,7 +93,8 @@ type MetaFS interface {
 type DataFS interface {
 	Open(path string) (ReadFile, error)
 
-	// CreateExclusive creates path for writing, failing if it exists.
+	// CreateExclusive creates path for writing, failing if it exists. A
+	// failure that leaves the file behind is a [LeftoverError].
 	CreateExclusive(path string) (WriteFile, error)
 
 	// Rename moves oldPath over newPath, replacing any existing entry
@@ -773,6 +787,11 @@ func (e endpoints) tempFile(dst string) (string, WriteFile, error) {
 
 	f, err := e.dst.CreateExclusive(name)
 	if err != nil {
+		var left *LeftoverError
+		if errors.As(err, &left) {
+			e.left.add(left.Path)
+		}
+
 		return "", nil, err
 	}
 

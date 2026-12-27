@@ -16,7 +16,13 @@ import (
 func runMergeScript(t *testing.T, shell []string, src, dst string) (string, error) {
 	t.Helper()
 
-	args := slices.Concat(shell[1:], []string{"-c", mergeScript, "sh", src, dst, "suffix"})
+	return runScript(t, shell, mergeScript, src, dst)
+}
+
+func runScript(t *testing.T, shell []string, script, src, dst string) (string, error) {
+	t.Helper()
+
+	args := slices.Concat(shell[1:], []string{"-c", script, "sh", src, dst, "suffix"})
 	out, err := exec.CommandContext(t.Context(), shell[0], args...).CombinedOutput() //nolint:gosec // A shell this file names.
 
 	return string(out), err
@@ -92,5 +98,57 @@ func TestMergeScriptLeavesExistingModesAlone(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equalf(t, os.FileMode(0o555), info.Mode().Perm(), "%s: the read-only directory was left open", name)
 		}
+	}
+}
+
+// TestMergeScriptReportsADirectoryItCouldNotClose checks a read-only
+// directory whose mode cannot be put back fails the merge by name, rather
+// than being left writable under a merge that reads as delivered.
+func TestMergeScriptReportsADirectoryItCouldNotClose(t *testing.T) {
+	t.Parallel()
+
+	// Refuses only the mode being put back.
+	const refusing = `chmod() { case $1 in 555) return 1 ;; esac; command chmod "$@"; }
+`
+
+	for name, shell := range mergeShells(t) {
+		dir := t.TempDir()
+		src, dst := filepath.Join(dir, "staged"), filepath.Join(dir, "dest")
+		locked := filepath.Join(dst, "locked")
+
+		writePlaceFixture(t, filepath.Join(src, "locked", "a.txt"), "new")
+		require.NoError(t, os.MkdirAll(locked, 0o755))
+		require.NoError(t, os.Chmod(locked, 0o555))
+
+		out, err := runScript(t, shell, refusing+mergeScript, src, dst)
+		require.Errorf(t, err, "%s: a directory left open was reported as a success", name)
+		assert.Containsf(t, out, locked, "%s: the error does not name the directory", name)
+	}
+}
+
+// TestMergeScriptOpensALinkedRoot checks a destination root that is a link
+// is judged by the directory it leads to: a link's own mode says nothing
+// about whether that directory can be written to.
+func TestMergeScriptOpensALinkedRoot(t *testing.T) {
+	t.Parallel()
+
+	for name, shell := range mergeShells(t) {
+		dir := t.TempDir()
+		src, release := filepath.Join(dir, "staged"), filepath.Join(dir, "release")
+		current := filepath.Join(dir, "current")
+
+		writePlaceFixture(t, filepath.Join(src, "a.txt"), "new")
+		require.NoError(t, os.Mkdir(release, 0o755))
+		require.NoError(t, os.Symlink(release, current))
+		require.NoError(t, os.Chmod(release, 0o555))
+		t.Cleanup(func() { _ = os.Chmod(release, 0o755) })
+
+		out, err := runMergeScript(t, shell, src, current)
+		require.NoErrorf(t, err, "%s: %s", name, out)
+		assert.Equalf(t, "new", readPlaced(t, filepath.Join(release, "a.txt")), "%s", name)
+
+		info, err := os.Stat(release)
+		require.NoError(t, err)
+		assert.Equalf(t, os.FileMode(0o555), info.Mode().Perm(), "%s: the directory was left open", name)
 	}
 }

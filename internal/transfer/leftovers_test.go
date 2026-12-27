@@ -55,3 +55,28 @@ func TestALostCopyNamesWhatItLeftBehind(t *testing.T) {
 	assert.True(t, strings.HasPrefix(entries[0].Name(), ".invoke-"))
 	assert.ErrorContains(t, err, filepath.Join(dstDir, entries[0].Name()), "the error does not name the file left behind")
 }
+
+// halfCreatedFS creates a file and then loses the connection before it is
+// ready to be written.
+type halfCreatedFS struct {
+	transfer.HostFS
+}
+
+func (halfCreatedFS) CreateExclusive(p string) (transfer.WriteFile, error) {
+	return nil, &transfer.LeftoverError{Path: p, Err: errLost}
+}
+
+// TestAFileLostWhileBeingCreatedIsNamed checks a temporary file the
+// destination created but never handed over is named as any other is.
+func TestAFileLostWhileBeingCreatedIsNamed(t *testing.T) {
+	t.Parallel()
+
+	base := t.TempDir()
+	src := filepath.Join(base, "src")
+
+	require.NoError(t, os.WriteFile(src, []byte("payload"), 0o600))
+
+	err := transfer.Copy(t.Context(), transfer.HostFS{}, src, halfCreatedFS{}, filepath.Join(base, "f"), invoke.TransferConfig{})
+	require.ErrorIs(t, err, errLost)
+	assert.ErrorContains(t, err, filepath.Join(base, ".invoke-"), "the error does not name the file left behind")
+}

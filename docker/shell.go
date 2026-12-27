@@ -191,13 +191,13 @@ place() {
 
 merge() {
 	chmod u+rwx "$1" || exit 1
-	mode=$(stat -c %a "$2") || exit 1
+	mode=$(stat -L -c %a "$2") || exit 1
 	case $mode in
 	7?? | ?7??) ;;
 	*)
 		if chmod u+rwx "$2" 2>/dev/null; then
 			opened=$2
-			trap 'chmod "$mode" "$opened"' EXIT
+			trap 'status=$?; chmod "$mode" "$opened" || fail "restoring the mode of $opened failed"; exit $status' EXIT
 		fi
 		;;
 	esac

@@ -161,7 +161,10 @@ func (f sftpFS) CreateExclusive(p string) (transfer.WriteFile, error) {
 
 	if err := file.Chmod(privateMode); err != nil {
 		_ = file.Close()
-		_ = f.client.Remove(p)
+
+		if removeErr := f.client.Remove(p); removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
+			return nil, &transfer.LeftoverError{Path: p, Err: err}
+		}
 
 		return nil, err
 	}
