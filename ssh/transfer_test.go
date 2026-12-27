@@ -247,7 +247,8 @@ func TestTransferCancelsWhenServerGoesQuietMidCopy(t *testing.T) {
 	// pulled, so the budget allows for that.
 	select {
 	case err := <-done:
-		assert.ErrorIs(t, err, context.Canceled, "Upload to a server that went quiet")
+		require.ErrorIs(t, err, context.Canceled, "Upload to a server that went quiet")
+		assert.ErrorContains(t, err, "temporary files may be left", "the cleanup was never confirmed")
 	case <-time.After(15 * time.Second):
 		require.Fail(t,
 			"Upload did not return after its context expired; teardown is waiting on a server that went quiet")

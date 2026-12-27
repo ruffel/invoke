@@ -26,6 +26,7 @@ import (
 	"sync"
 
 	"github.com/ruffel/invoke"
+	"github.com/ruffel/invoke/internal/residue"
 )
 
 // Lifetime is the life of one Environment. The zero value is not usable;
@@ -133,7 +134,7 @@ func (l *Lifetime) Enter(ctx context.Context) (context.Context, func(), error) {
 // whatever op itself returned: Close stopped it, whether or not its last
 // bytes had already been written, and a transfer cut short must not read
 // as a success or as the retryable transport fault the cancellation
-// otherwise produces.
+// otherwise produces. What op says it left behind is kept.
 func (l *Lifetime) Run(ctx context.Context, op func(context.Context) error) error {
 	opCtx, end, err := l.Enter(ctx)
 	if err != nil {
@@ -145,7 +146,7 @@ func (l *Lifetime) Run(ctx context.Context, op func(context.Context) error) erro
 	err = op(opCtx)
 
 	if Ended(opCtx) {
-		return fmt.Errorf("stopped by Close: %w", invoke.ErrClosed)
+		return residue.Carry(fmt.Errorf("stopped by Close: %w", invoke.ErrClosed), err)
 	}
 
 	return err

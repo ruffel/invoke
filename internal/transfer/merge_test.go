@@ -168,3 +168,57 @@ func TestADirectoryLeftOpenIsReportedBesideTheFailure(t *testing.T) {
 	require.ErrorIs(t, err, errStuck, "the directory left open must be reported")
 	assert.ErrorContains(t, err, filepath.Join(dstDir, "locked"), "and named")
 }
+
+// lostReplyFS makes the change it is asked for and then loses the answer,
+// as an SFTP server whose connection drops at the wrong moment does.
+type lostReplyFS struct {
+	transfer.HostFS
+
+	restores bool
+}
+
+var errLostReply = errors.New("planted lost reply")
+
+func (f lostReplyFS) Chmod(p string, mode fs.FileMode) error {
+	if mode&0o200 == 0 {
+		if f.restores {
+			return f.HostFS.Chmod(p, mode)
+		}
+
+		return errStuck
+	}
+
+	if err := f.HostFS.Chmod(p, mode); err != nil {
+		return err
+	}
+
+	return errLostReply
+}
+
+// TestADirectoryOpenedWithoutAnAnswerIsStillClosed checks a directory is
+// closed again, or named if it cannot be, when all that failed was hearing
+// that it had been opened.
+func TestADirectoryOpenedWithoutAnAnswerIsStillClosed(t *testing.T) {
+	t.Parallel()
+
+	for _, root := range []bool{false, true} {
+		srcDir, dstDir := lockedTree(t)
+		locked := filepath.Join(dstDir, "locked")
+
+		if root {
+			srcDir, dstDir = filepath.Join(srcDir, "locked"), locked
+		}
+
+		err := transfer.Copy(t.Context(), transfer.HostFS{}, srcDir, lostReplyFS{restores: true}, dstDir, invoke.TransferConfig{})
+		require.ErrorIs(t, err, errLostReply)
+
+		info, statErr := os.Stat(locked)
+		require.NoError(t, statErr)
+		assert.Equalf(t, fs.FileMode(0o555), info.Mode().Perm(), "root %t: the directory was left open", root)
+
+		err = transfer.Copy(t.Context(), transfer.HostFS{}, srcDir, lostReplyFS{}, dstDir, invoke.TransferConfig{})
+		require.ErrorIs(t, err, errLostReply)
+		require.ErrorIsf(t, err, errStuck, "root %t: the directory left open must be reported", root)
+		assert.ErrorContains(t, err, locked)
+	}
+}

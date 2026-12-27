@@ -28,6 +28,7 @@ import (
 	"sync"
 
 	"github.com/ruffel/invoke"
+	"github.com/ruffel/invoke/internal/residue"
 )
 
 // ReadFile is an open source file. Stat re-checks the open handle, so a
@@ -258,7 +259,10 @@ func (l *leftovers) name(err error) error {
 
 	sort.Strings(l.paths)
 
-	return fmt.Errorf("%w (temporary files left at the destination: %s)", err, strings.Join(l.paths, ", "))
+	return &residue.Error{
+		Err:  err,
+		Left: fmt.Errorf("temporary files left at the destination: %s", strings.Join(l.paths, ", ")),
+	}
 }
 
 // discard removes a temporary entry of a copy that failed, recording one
@@ -418,24 +422,16 @@ func (e endpoints) copyTree(ctx context.Context, absSrc, absDst string, cfg invo
 
 	var closing []dirMode
 
-	if err := e.makeRoot(absDst, rootInfo.Mode().Perm(), &closing); err != nil {
-		_ = e.closeDirs(closing)
-
-		return err
+	copyErr := e.makeRoot(absDst, rootInfo.Mode().Perm(), &closing)
+	if copyErr == nil {
+		copyErr = e.copyChildren(ctx, absSrc, absDst, realRoot, cfg, &closing)
 	}
 
-	copyErr := e.copyChildren(ctx, absSrc, absDst, realRoot, cfg, &closing)
-	closeErr := e.closeDirs(closing)
-
-	if copyErr != nil && closeErr != nil {
-		return fmt.Errorf("%w (and %w)", copyErr, closeErr)
+	if closeErr := e.closeDirs(closing); closeErr != nil {
+		return &residue.Error{Err: copyErr, Left: closeErr}
 	}
 
-	if copyErr != nil {
-		return copyErr
-	}
-
-	return closeErr
+	return copyErr
 }
 
 // closeDirs gives the directories opened for writing the modes they are to
@@ -593,7 +589,9 @@ func (e endpoints) createdDir(target string, mode fs.FileMode, closing *[]dirMod
 //
 // Being refused the change means the directory is someone else's. Its
 // owner's access is then not what decides whether this user can write to
-// it, so the writes are left to answer that.
+// it, so the writes are left to answer that. Any other failure may be an
+// answer that was lost on the way back from a change that was made, so the
+// directory is still to be closed.
 func (e endpoints) existingDir(target string, info fs.FileInfo, closing *[]dirMode) error {
 	mode := info.Mode() & modeBits
 	if mode&ownerAccess == ownerAccess {
@@ -605,13 +603,9 @@ func (e endpoints) existingDir(target string, info fs.FileInfo, closing *[]dirMo
 		return nil
 	}
 
-	if err != nil {
-		return err
-	}
-
 	*closing = append(*closing, dirMode{path: target, mode: mode})
 
-	return nil
+	return err
 }
 
 // makeRoot creates the transfer's destination root, merging with whatever
