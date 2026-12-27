@@ -75,7 +75,9 @@ type copyPool struct {
 	wg     sync.WaitGroup
 
 	// large and walks hold a token for each large file being copied and
-	// each directory being walked on a goroutine of its own.
+	// each directory being walked on a goroutine of its own. The walk from
+	// the root needs no token, so walks has room for one fewer than may be
+	// under way at once.
 	large   chan struct{}
 	walks   chan struct{}
 	walking sync.WaitGroup
@@ -94,7 +96,7 @@ func newCopyPool(ctx context.Context, width Concurrency) *copyPool {
 		cancel: cancel,
 		tasks:  make(chan func(context.Context) error),
 		large:  make(chan struct{}, width.Large),
-		walks:  make(chan struct{}, width.Entries),
+		walks:  make(chan struct{}, width.Entries-1),
 	}
 
 	p.wg.Add(width.Entries)

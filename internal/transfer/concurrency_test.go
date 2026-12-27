@@ -15,13 +15,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// meetingFS holds each Mkdir and Symlink until another is under way beside
-// it, or patience runs out, and records the most that ever were at once.
+// meetingFS holds each Mkdir and Symlink until as many as party have been
+// under way at once, or patience runs out, and records the most that were.
 type meetingFS struct {
 	transfer.HostFS
 
 	// root is the transfer's own directory, which has nothing to meet.
 	root     string
+	party    int32
 	patience time.Duration
 	inside   atomic.Int32
 	most     atomic.Int32
@@ -51,7 +52,7 @@ func (f *meetingFS) meet() func() {
 			most = f.most.Load()
 		}
 
-		if f.most.Load() > 1 || time.Now().After(deadline) {
+		if f.most.Load() >= f.party || time.Now().After(deadline) {
 			return func() { f.inside.Add(-1) }
 		}
 	}
@@ -77,17 +78,36 @@ func TestDirectoriesAndLinksAreCopiedConcurrently(t *testing.T) {
 				require.NoError(t, create(filepath.Join(src, strconv.Itoa(i))), "fixture")
 			}
 
-			overlapping := &meetingFS{root: t.TempDir(), patience: 5 * time.Second}
+			overlapping := &meetingFS{root: t.TempDir(), party: 2, patience: 5 * time.Second}
 			require.NoError(t, transfer.Copy(t.Context(), transfer.HostFS{}, src, overlapping, overlapping.root,
 				invoke.NewTransferConfig(invoke.WithConcurrency(2))))
 			assert.Greater(t, overlapping.most.Load(), int32(1), "they were copied one at a time")
 
-			sequential := &meetingFS{root: t.TempDir(), patience: 5 * time.Millisecond}
+			sequential := &meetingFS{root: t.TempDir(), party: 2, patience: 5 * time.Millisecond}
 			require.NoError(t, transfer.Copy(t.Context(), transfer.HostFS{}, src, sequential, sequential.root,
 				invoke.NewTransferConfig(invoke.WithConcurrency(1))))
 			assert.Equal(t, int32(1), sequential.most.Load(), "WithConcurrency(1) must be sequential")
 		})
 	}
+}
+
+// TestDirectoriesKeepToTheLimit checks no more directories are walked at
+// once than were asked for, counting the walk that starts from the root:
+// the limit may be there to stay within what a server allows.
+func TestDirectoriesKeepToTheLimit(t *testing.T) {
+	t.Parallel()
+
+	const limit = 3
+
+	src := t.TempDir()
+	for i := range 4 * limit {
+		require.NoError(t, os.MkdirAll(filepath.Join(src, strconv.Itoa(i), "sub"), 0o755), "fixture")
+	}
+
+	dst := &meetingFS{root: t.TempDir(), party: limit + 1, patience: 20 * time.Millisecond}
+	require.NoError(t, transfer.Copy(t.Context(), transfer.HostFS{}, src, dst, dst.root,
+		invoke.NewTransferConfig(invoke.WithConcurrency(limit))))
+	assert.Equal(t, int32(limit), dst.most.Load())
 }
 
 // TestAWideAndDeepTreeArrivesWhole checks a tree with far more directories
