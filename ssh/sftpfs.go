@@ -113,8 +113,8 @@ func (f sftpFS) ReadDir(p string) ([]fs.FileInfo, error) {
 	return f.client.ReadDir(p)
 }
 
-// Mkdir creates one remote directory; the engine chmods walked
-// directories to their source's real mode afterward.
+// Mkdir creates one remote directory; the engine then gives it
+// its source's mode.
 func (f sftpFS) Mkdir(p string) error {
 	return f.client.Mkdir(p)
 }

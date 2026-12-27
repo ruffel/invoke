@@ -293,12 +293,22 @@ func (t treeContext) dispatch(ctx context.Context, task func(context.Context) er
 	return nil
 }
 
-// dirMode records a created directory's source mode for deferred
-// restoration.
+// dirMode records the mode a directory is to be left with, for one that
+// has to be more open than that while its contents are written.
 type dirMode struct {
 	path string
 	mode fs.FileMode
 }
+
+const (
+	// ownerAccess is what a directory has to allow its owner for entries
+	// to be put in it.
+	ownerAccess fs.FileMode = 0o700
+
+	// modeBits is every bit chmod sets: the permissions, and the special
+	// bits a directory may carry.
+	modeBits = fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky
+)
 
 // guardOverlap rejects transfers that would destroy their own source: the
 // same path (or same file through different names), and a directory
@@ -368,9 +378,17 @@ func resolveExisting(fsys FS, path string) string {
 	}
 }
 
-// copyTree copies the directory tree rooted at absSrc to absDst. Directory
-// modes are recorded during the walk and applied deepest-first afterward,
-// so read-only source directories do not block their own contents.
+// copyTree copies the directory tree rooted at absSrc to absDst.
+//
+// A directory it creates is given its source's mode at once, and one that
+// was already there keeps its own, as cp leaves it: the caller asked for a
+// tree to be merged into it, not for it to be changed. Creating with the
+// final mode is what makes that safe to repeat, since a directory an
+// interrupted transfer made already has the mode a second one leaves.
+//
+// Either kind may deny its owner the access that writing into it needs.
+// That one is opened while the tree is copied, and given its own mode back
+// afterward, deepest first, whether the copy succeeded or not.
 func (e endpoints) copyTree(ctx context.Context, absSrc, absDst string, cfg invoke.TransferConfig) error {
 	realRoot, err := e.src.Resolve(absSrc)
 	if err != nil {
@@ -382,18 +400,51 @@ func (e endpoints) copyTree(ctx context.Context, absSrc, absDst string, cfg invo
 		return err
 	}
 
-	if err := e.makeRoot(absDst); err != nil {
+	var closing []dirMode
+
+	if err := e.makeRoot(absDst, rootInfo.Mode().Perm(), &closing); err != nil {
+		_ = e.closeDirs(closing)
+
 		return err
 	}
 
+	copyErr := e.copyChildren(ctx, absSrc, absDst, realRoot, cfg, &closing)
+	closeErr := e.closeDirs(closing)
+
+	if copyErr != nil {
+		return copyErr
+	}
+
+	return closeErr
+}
+
+// closeDirs gives the directories opened for writing the modes they are to
+// be left with. Every one is tried, whatever becomes of the others, and
+// the first failure is reported.
+func (e endpoints) closeDirs(closing []dirMode) error {
+	var first error
+
+	// Deepest entries first, so restoring a read-only mode on a parent
+	// cannot break a child's chmod.
+	for i := len(closing) - 1; i >= 0; i-- {
+		if err := e.dst.Chmod(closing[i].path, closing[i].mode); err != nil && first == nil {
+			first = err
+		}
+	}
+
+	return first
+}
+
+// copyChildren copies everything beneath a tree's root, returning once
+// every copy it started has finished or unwound.
+func (e endpoints) copyChildren(ctx context.Context, absSrc, absDst, realRoot string, cfg invoke.TransferConfig, closing *[]dirMode) error {
 	tctx := treeContext{cfg: cfg, realRoot: realRoot}
-	dirModes := []dirMode{{path: absDst, mode: rootInfo.Mode().Perm()}}
 
 	if workers := treeWorkers(cfg, e.src, e.dst); workers > 1 {
 		tctx.pool = newCopyPool(ctx, workers)
 	}
 
-	walkErr := e.walk(tctx.walkContext(ctx), absSrc, absDst, "", &dirModes, tctx)
+	walkErr := e.walk(tctx.walkContext(ctx), absSrc, absDst, "", closing, tctx)
 
 	if tctx.pool != nil {
 		if walkErr != nil {
@@ -418,24 +469,12 @@ func (e endpoints) copyTree(ctx context.Context, absSrc, absDst string, cfg invo
 	// the pool discards as an echo, and once the walk has submitted its
 	// last file there is no walk error either. Report it here, or a
 	// transfer with files cut short returns nil.
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	// Deepest entries first, so restoring a read-only mode on a parent
-	// cannot break a child's chmod.
-	for i := len(dirModes) - 1; i >= 0; i-- {
-		if err := e.dst.Chmod(dirModes[i].path, dirModes[i].mode); err != nil {
-			return err
-		}
-	}
-
-	return nil
+	return ctx.Err()
 }
 
-// walk copies the children of srcDir into dstDir, recording each created
-// directory for deferred mode restoration.
-func (e endpoints) walk(ctx context.Context, srcDir, dstDir, rel string, dirModes *[]dirMode, tctx treeContext) error {
+// walk copies the children of srcDir into dstDir, recording in closing
+// each directory it had to open for writing.
+func (e endpoints) walk(ctx context.Context, srcDir, dstDir, rel string, closing *[]dirMode, tctx treeContext) error {
 	entries, err := e.src.ReadDir(srcDir)
 	if err != nil {
 		return err
@@ -457,13 +496,11 @@ func (e endpoints) walk(ctx context.Context, srcDir, dstDir, rel string, dirMode
 		}
 
 		if info.IsDir() {
-			if err := e.makeChildDir(dstPath); err != nil {
+			if err := e.makeChildDir(dstPath, info.Mode().Perm(), closing); err != nil {
 				return err
 			}
 
-			*dirModes = append(*dirModes, dirMode{path: dstPath, mode: info.Mode().Perm()})
-
-			if err := e.walk(ctx, srcPath, dstPath, entryRel, dirModes, tctx); err != nil {
+			if err := e.walk(ctx, srcPath, dstPath, entryRel, closing, tctx); err != nil {
 				return err
 			}
 
@@ -503,6 +540,43 @@ func (e endpoints) checkContained(srcDir, srcPath, dstDir, dstPath, name string)
 	return nil
 }
 
+// createdDir gives a directory just made its source's mode, by chmod so
+// that no umask narrows it. What its owner needs to fill it is allowed
+// until the tree has been copied.
+func (e endpoints) createdDir(target string, mode fs.FileMode, closing *[]dirMode) error {
+	if mode&ownerAccess != ownerAccess {
+		*closing = append(*closing, dirMode{path: target, mode: mode})
+	}
+
+	return e.dst.Chmod(target, mode|ownerAccess)
+}
+
+// existingDir readies a directory already at the destination to be merged
+// into, which changes nothing unless its owner cannot write there.
+//
+// Being refused the change means the directory is someone else's. Its
+// owner's access is then not what decides whether this user can write to
+// it, so the writes are left to answer that.
+func (e endpoints) existingDir(target string, info fs.FileInfo, closing *[]dirMode) error {
+	mode := info.Mode() & modeBits
+	if mode&ownerAccess == ownerAccess {
+		return nil
+	}
+
+	err := e.dst.Chmod(target, mode|ownerAccess)
+	if errors.Is(err, fs.ErrPermission) {
+		return nil
+	}
+
+	if err != nil {
+		return err
+	}
+
+	*closing = append(*closing, dirMode{path: target, mode: mode})
+
+	return nil
+}
+
 // makeRoot creates the transfer's destination root, merging with whatever
 // is already there.
 //
@@ -510,16 +584,16 @@ func (e endpoints) checkContained(srcDir, srcPath, dstDir, dstPath, name string)
 // this path, so where it leads is the caller's own choice — pointing a
 // stable name at the current release directory is the ordinary way to
 // deploy, and refusing it would break that.
-func (e endpoints) makeRoot(target string) error {
+func (e endpoints) makeRoot(target string, mode fs.FileMode, closing *[]dirMode) error {
 	if err := e.dst.Mkdir(target); err != nil {
 		if info, statErr := e.dst.Stat(target); statErr == nil && info.IsDir() {
-			return nil
+			return e.existingDir(target, info, closing)
 		}
 
 		return err
 	}
 
-	return nil
+	return e.createdDir(target, mode, closing)
 }
 
 // makeChildDir creates a directory the walk discovered inside the tree,
@@ -537,10 +611,10 @@ func (e endpoints) makeRoot(target string) error {
 // against one substituted between this check and the write that follows;
 // that needs the resolution and the write to be one operation, which the
 // FS abstraction does not currently express.
-func (e endpoints) makeChildDir(target string) error {
+func (e endpoints) makeChildDir(target string, mode fs.FileMode, closing *[]dirMode) error {
 	mkdirErr := e.dst.Mkdir(target)
 	if mkdirErr == nil {
-		return nil
+		return e.createdDir(target, mode, closing)
 	}
 
 	info, err := e.dst.Lstat(target)
@@ -554,7 +628,7 @@ func (e endpoints) makeChildDir(target string) error {
 	}
 
 	if info.IsDir() {
-		return nil
+		return e.existingDir(target, info, closing)
 	}
 
 	return mkdirErr

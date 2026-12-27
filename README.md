@@ -291,7 +291,9 @@ err = env.Download(ctx, "/var/log/app.log", "./app.log")
 ```
 
 Name the destination itself: a path ending in `/` is refused rather than
-guessed at. Each file lands whole or not at all. `Total` is
+guessed at. Each file lands whole or not at all. A tree merges into a
+directory already there, which keeps its own mode; directories the
+transfer creates get their source's. `Total` is
 `invoke.UnknownTotal` when the size is not known in advance. `WithMode`,
 `WithSymlinks`, `WithSkipSpecial` and `WithConcurrency` cover the rest.
 

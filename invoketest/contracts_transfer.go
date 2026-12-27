@@ -59,6 +59,8 @@ func transferContracts() []TestCase {
 		transferDownloadCancelPreservesDestination(),
 		transferTreeCreatesParents(),
 		transferTreeMergesIntoExisting(),
+		existingDirectoriesKeepTheirModes(),
+		readOnlyDirectoriesAreMergedInto(),
 		transferEmptyFilesAndDirs(),
 		transferSymlinksPreserve(),
 		linkedSourceIsFollowed(),
@@ -1137,6 +1139,119 @@ func transferTreeMergesIntoExisting() TestCase {
 				"a file the tree carries must replace its namesake")
 			assert.Equal(t, "added", readHostFile(t, filepath.Join(local, "added.txt")))
 			assert.Equal(t, "added deep", readHostFile(t, filepath.Join(local, "sub", "added.txt")))
+		},
+	}
+}
+
+// existingDirectoriesKeepTheirModes pins the other half of merging: a
+// directory already at the destination is not the transfer's to change, as
+// it is not cp's. A tree built in a private temporary directory would
+// otherwise lock everyone else out of the shared one it is deployed to.
+func existingDirectoriesKeepTheirModes() TestCase {
+	return TestCase{
+		Category: CategoryTransfer,
+		Name:     "existing-directories-keep-their-modes",
+		Description: "A tree merged into existing directories leaves their modes alone, " +
+			"and gives the directories it creates their source's, in both directions",
+		Run: func(t T, env invoke.Environment) {
+			const (
+				existingMode = fs.FileMode(0o755)
+				sourceMode   = fs.FileMode(0o700)
+			)
+
+			// tree makes a directory holding a file, and one below it the
+			// same, all at mode.
+			tree := func(mode fs.FileMode, subs ...string) string {
+				root := filepath.Join(t.TempDir(), "tree")
+
+				for _, dir := range append([]string{"."}, subs...) {
+					path := filepath.Join(root, dir)
+					require.NoError(t, os.Mkdir(path, mode), "mkdir")
+					require.NoError(t, os.Chmod(path, mode), "chmod, umask-proof")
+					writeHostFixture(t, path, "f.txt", "content")
+				}
+
+				return root
+			}
+
+			remote := "/tmp/invoke-xfer-" + rand.Text()
+			defer cleanupTargetPath(t, env, remote)
+
+			source := tree(sourceMode, "sub", "added")
+
+			require.NoError(t, env.Upload(t.Context(), tree(existingMode, "sub"), remote), "seeding Upload")
+			require.NoError(t, env.Upload(t.Context(), source, remote), "Upload onto the existing tree")
+
+			assert.True(t, probeTargetMode(t, env, remote, existingMode), "Upload changed the existing root's mode")
+			assert.True(t, probeTargetMode(t, env, remote+"/sub", existingMode), "Upload changed an existing directory's mode")
+			assert.True(t, probeTargetMode(t, env, remote+"/added", sourceMode), "a directory Upload created must get its source's mode")
+
+			from := "/tmp/invoke-xfer-" + rand.Text()
+			defer cleanupTargetPath(t, env, from)
+
+			require.NoError(t, env.Upload(t.Context(), source, from), "seeding the Download's source")
+
+			local := tree(existingMode, "sub")
+			require.NoError(t, env.Download(t.Context(), from, local), "Download onto the existing tree")
+
+			for dir, want := range map[string]fs.FileMode{".": existingMode, "sub": existingMode, "added": sourceMode} {
+				info, err := os.Stat(filepath.Join(local, dir))
+				require.NoErrorf(t, err, "stat %q after the Download", dir)
+				assert.Equalf(t, want, info.Mode().Perm(), "mode of %q after the Download", dir)
+			}
+		},
+	}
+}
+
+// readOnlyDirectoriesAreMergedInto pins that a transfer can be repeated. A
+// tree holding a read-only directory leaves one behind it, and the second
+// transfer of the same tree has to be able to deliver into that.
+func readOnlyDirectoriesAreMergedInto() TestCase {
+	return TestCase{
+		Category:    CategoryTransfer,
+		Name:        "read-only-directories-are-merged-into",
+		Description: "A tree holding a read-only directory can be transferred onto itself again, in both directions",
+		Run: func(t T, env invoke.Environment) {
+			const readOnly = fs.FileMode(0o555)
+
+			srcDir := t.TempDir()
+			locked := filepath.Join(srcDir, "locked")
+			require.NoError(t, os.Mkdir(locked, 0o755), "mkdir")
+
+			// fill replaces the read-only directory's file.
+			fill := func(content string) {
+				require.NoError(t, os.Chmod(locked, 0o755), "opening the source directory")
+				writeHostFixture(t, locked, "f.txt", content)
+				require.NoError(t, os.Chmod(locked, readOnly), "locking the source directory")
+			}
+
+			remote := "/tmp/invoke-xfer-" + rand.Text()
+			local := filepath.Join(t.TempDir(), "downloaded")
+
+			// Nothing can be removed from a read-only directory, so each
+			// is opened again for whatever cleans up after the contract.
+			defer cleanupTargetPath(t, env, remote)
+			defer runBestEffort(t, env, "chmod -R u+rwx "+shellQuote(remote))
+			defer func() {
+				_ = os.Chmod(locked, 0o755)
+				_ = os.Chmod(filepath.Join(local, "locked"), 0o755)
+			}()
+
+			for _, content := range []string{"first", "second"} {
+				fill(content)
+
+				require.NoErrorf(t, env.Upload(t.Context(), srcDir, remote), "%s Upload", content)
+				require.NoErrorf(t, env.Download(t.Context(), remote, local), "%s Download", content)
+
+				assert.Equal(t, content, readHostFile(t, filepath.Join(local, "locked", "f.txt")))
+			}
+
+			assert.True(t, probeTargetMode(t, env, remote+"/locked", readOnly),
+				"the target's directory must be read-only again after the merge")
+
+			info, err := os.Stat(filepath.Join(local, "locked"))
+			require.NoError(t, err, "stat the downloaded directory")
+			assert.Equal(t, readOnly, info.Mode().Perm(), "the local directory must be read-only again after the merge")
 		},
 	}
 }

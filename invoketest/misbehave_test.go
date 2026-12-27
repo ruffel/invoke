@@ -79,6 +79,8 @@ type defects struct {
 	flattenModes             bool // force a fixed mode, ignoring source and option
 	dropModeOption           bool // strip WithMode from the options
 	modeOverrideOnDirs       bool // apply a WithMode override to directories too
+	imposeDirModes           bool // give a directory already at the destination its source's mode
+	refuseReadOnlyDirs       bool // fail on a read-only directory already at the destination
 	dropEmptyProgress        bool // report nothing for a file with nothing in it
 	destroyOnFailure         bool // clobber the upload destination when a transfer fails
 	destroyDownloadOnFailure bool // clobber the local destination when a download fails
@@ -295,11 +297,13 @@ func (m *misbehaveEnv) Upload(ctx context.Context, localPath, remotePath string,
 		rebuilt = append(rebuilt, invoke.WithMode(0o644))
 	}
 
-	err = m.misreportCanceledUpload(localPath, remotePath, m.base.Upload(ctx, src, remotePath, rebuilt...))
+	err = m.misreportCanceledUpload(localPath, remotePath, m.uploadUnlessRefused(ctx, src, remotePath, rebuilt))
 
 	if err == nil && m.d.modeOverrideOnDirs && cfg.Mode != nil {
 		forceDirModes(remotePath, *cfg.Mode)
 	}
+
+	m.imposeModes(localPath, remotePath)
 
 	if err != nil && m.d.destroyOnFailure {
 		junk, junkErr := corruptCopyOf(localPath)
@@ -338,7 +342,12 @@ func (m *misbehaveEnv) Download(ctx context.Context, remotePath, localPath strin
 	// drift the download contracts exist to catch.
 	cfg := m.mutateTransferConfig(invoke.NewTransferConfig(opts...))
 
+	if err := m.refuseReadOnly(localPath); err != nil {
+		return err
+	}
+
 	err := m.base.Download(ctx, remotePath, localPath, rebuildOpts(cfg)...)
+	m.imposeModes(remotePath, localPath)
 	m.removeLookalikes(localPath)
 
 	if err != nil && m.d.destroyDownloadOnFailure {
@@ -686,6 +695,72 @@ func (m *misbehaveEnv) misreportCanceledUpload(localPath, remotePath string, err
 	}
 
 	return err
+}
+
+// imposeModes gives every directory at dst the mode of the one at src it
+// was merged from — the imposeDirModes defect.
+func (m *misbehaveEnv) imposeModes(src, dst string) {
+	if !m.d.imposeDirModes {
+		return
+	}
+
+	_ = filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || !d.IsDir() {
+			return err
+		}
+
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+
+		rel, err := filepath.Rel(src, p)
+		if err != nil {
+			return err
+		}
+
+		return os.Chmod(filepath.Join(dst, rel), info.Mode().Perm())
+	})
+}
+
+// refuseReadOnly fails as writing into a read-only directory at dst does —
+// the refuseReadOnlyDirs defect. It asks the mode rather than trying, so
+// that the defect shows even to root, whom no mode stops.
+func (m *misbehaveEnv) refuseReadOnly(dst string) error {
+	if !m.d.refuseReadOnlyDirs {
+		return nil
+	}
+
+	return filepath.WalkDir(dst, func(p string, d fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+
+		if err != nil || !d.IsDir() {
+			return err
+		}
+
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+
+		if info.Mode()&0o200 == 0 {
+			return &fs.PathError{Op: "open", Path: p, Err: fs.ErrPermission}
+		}
+
+		return nil
+	})
+}
+
+// uploadUnlessRefused is the real Upload, behind the refuseReadOnlyDirs
+// defect.
+func (m *misbehaveEnv) uploadUnlessRefused(ctx context.Context, src, dst string, opts []invoke.TransferOption) error {
+	if err := m.refuseReadOnly(dst); err != nil {
+		return err
+	}
+
+	return m.base.Upload(ctx, src, dst, opts...)
 }
 
 func (m *misbehaveEnv) mutateTransferConfig(cfg invoke.TransferConfig) invoke.TransferConfig {
@@ -1150,6 +1225,8 @@ func defectCatalog() []defectCase {
 		{name: "missing source not a missing file", contract: "transfer/missing-source-does-not-exist", defects: defects{plainMissingSource: true}},
 		{name: "uploaded tree replaces the destination", contract: "transfer/tree-upload-merges-into-existing", defects: defects{replaceTrees: true}},
 		{name: "downloaded tree replaces the destination", contract: "transfer/download-merges-into-existing", defects: defects{replaceTrees: true}},
+		{name: "source modes imposed on existing directories", contract: "transfer/existing-directories-keep-their-modes", defects: defects{imposeDirModes: true}},
+		{name: "read-only directory refused", contract: "transfer/read-only-directories-are-merged-into", defects: defects{refuseReadOnlyDirs: true}},
 		{name: "empty file unreported", contract: "transfer/empty-files-report-progress", defects: defects{dropEmptyProgress: true}},
 		{name: "transfer ignores cancel", contract: "transfer/canceled-before-start-does-nothing", defects: defects{transferIgnoresCancel: true}},
 

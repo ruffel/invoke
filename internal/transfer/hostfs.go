@@ -95,8 +95,8 @@ func (HostFS) ReadDir(path string) ([]fs.FileInfo, error) {
 	return infos, nil
 }
 
-// Mkdir creates one directory at the conventional default mode; walked
-// directories are chmod'd to their source's real mode afterward.
+// Mkdir creates one directory at the conventional default mode; the
+// engine then gives it its source's.
 func (HostFS) Mkdir(path string) error {
 	return os.Mkdir(path, 0o755)
 }

@@ -147,7 +147,9 @@ exit 1`
 // A tree lands in an existing directory by merging into it, as cp, scp
 // and rsync do: each file replaces its namesake, and what only the
 // destination holds is left alone. A directory already there is merged
-// into and given the source's mode; a symbolic link where the tree has a
+// into and keeps its own mode, opened for the merge if its owner cannot
+// write to it and closed again however the merge ends, except where it is
+// someone else's to change. A symbolic link where the tree has a
 // directory is refused rather than written through, and a file where it
 // has one, or a directory where it has a file, is an error rather than
 // something to delete. The root may be a link to a directory, which is
@@ -188,8 +190,17 @@ place() {
 }
 
 merge() {
-	mode=$(stat -c %a "$1") || exit 1
 	chmod u+rwx "$1" || exit 1
+	mode=$(stat -c %a "$2") || exit 1
+	case $mode in
+	7?? | ?7??) ;;
+	*)
+		if chmod u+rwx "$2" 2>/dev/null; then
+			opened=$2
+			trap 'chmod "$mode" "$opened"' EXIT
+		fi
+		;;
+	esac
 	for e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
 		[ -e "$e" ] || [ -L "$e" ] || continue
 		t="$2/${e##*/}"
@@ -206,7 +217,6 @@ merge() {
 			( place "$e" "$t" ) || exit 1
 		fi
 	done
-	chmod "$mode" "$2" || exit 1
 }
 
 if [ -d "$1" ] && [ ! -L "$1" ]; then

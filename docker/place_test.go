@@ -148,7 +148,7 @@ func TestPlaceArrivalMergesIntoALinkedRoot(t *testing.T) {
 
 // TestPlaceArrivalMovesOutOfReadOnlyStaging checks a staged directory
 // whose archive mode is read-only can still be emptied into place, and
-// that the destination is given that mode once it has been.
+// that the existing destination keeps a mode of its own.
 func TestPlaceArrivalMovesOutOfReadOnlyStaging(t *testing.T) {
 	t.Parallel()
 
@@ -170,7 +170,40 @@ func TestPlaceArrivalMovesOutOfReadOnlyStaging(t *testing.T) {
 
 	info, err := os.Stat(dst)
 	require.NoError(t, err)
-	assert.Equal(t, os.FileMode(0o555), info.Mode().Perm(), "the destination takes the source's mode")
+	assert.Equal(t, os.FileMode(0o755), info.Mode().Perm(), "the destination keeps its own mode")
+}
+
+// TestPlaceArrivalOpensAReadOnlyDestination checks an existing directory
+// its owner cannot write to is merged into and closed again, whether the
+// merge succeeds or fails part way.
+func TestPlaceArrivalOpensAReadOnlyDestination(t *testing.T) {
+	t.Parallel()
+
+	for _, fails := range []bool{false, true} {
+		dir := t.TempDir()
+		src := filepath.Join(dir, "staging", "tree")
+		writePlaceFixture(t, filepath.Join(src, "locked", "a.txt"), "new")
+
+		locked := filepath.Join(dir, "dest", "locked")
+		writePlaceFixture(t, filepath.Join(locked, "a.txt"), "old")
+
+		if fails {
+			// A directory where the tree has a file is refused.
+			writePlaceFixture(t, filepath.Join(src, "locked", "b"), "b")
+			require.NoError(t, os.Mkdir(filepath.Join(locked, "b"), 0o755))
+		}
+
+		require.NoError(t, os.Chmod(locked, 0o555))
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+
+		err := placeArrival(t.Context(), src, filepath.Join(dir, "dest"))
+		assert.Equalf(t, fails, err != nil, "merge error: %v", err)
+		assert.Equal(t, "new", readPlaced(t, filepath.Join(locked, "a.txt")))
+
+		info, err := os.Stat(locked)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o555), info.Mode().Perm(), "the destination must be read-only again")
+	}
 }
 
 // crossingRename stands in for a filesystem boundary: a rename out of

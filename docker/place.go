@@ -50,7 +50,7 @@ func (p placer) arrive(ctx context.Context, src, dst string) error {
 		return fmt.Errorf("destination %q exists and is not a directory", dst)
 	}
 
-	return p.mergeDir(ctx, src, dst, info.Mode().Perm())
+	return p.mergeDir(ctx, src, dst, existing.Mode())
 }
 
 // placeFile lands a file or link over whatever file or link stands at
@@ -104,15 +104,27 @@ func (p placer) moveAcross(from, to string) error {
 }
 
 // mergeDir merges the staged directory src into the existing directory
-// dst, then gives dst the source's mode.
+// dst, whose mode is mode and which keeps it, as cp leaves it.
 //
 // The staged directory is made writable first: its mode came from the
 // archive, and moving its entries out needs to write it. It is discarded
-// afterwards, and its own mode is what dst is given.
-func (p placer) mergeDir(ctx context.Context, src, dst string, mode fs.FileMode) error {
+// afterwards. dst is made writable too when its owner could not write to
+// it, and given its own mode back whether or not the merge succeeds.
+func (p placer) mergeDir(ctx context.Context, src, dst string, mode fs.FileMode) (err error) {
 	if err := os.Chmod(src, 0o700); err != nil { //nolint:gosec // A directory, which needs its execute bit to be walked.
 		return err
 	}
+
+	restore, err := openDir(dst, mode)
+	if err != nil {
+		return err
+	}
+
+	defer func() {
+		if restoreErr := restore(); err == nil {
+			err = restoreErr
+		}
+	}()
 
 	entries, err := os.ReadDir(src)
 	if err != nil {
@@ -131,7 +143,41 @@ func (p placer) mergeDir(ctx context.Context, src, dst string, mode fs.FileMode)
 		}
 	}
 
-	return os.Chmod(dst, mode)
+	return nil
+}
+
+const (
+	// ownerAccess is what a directory has to allow its owner for entries
+	// to be put in it.
+	ownerAccess fs.FileMode = 0o700
+
+	// modeBits is every bit chmod sets: the permissions, and the special
+	// bits a directory may carry.
+	modeBits = fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky
+)
+
+// openDir lets dir's owner write to it, if its mode does not, and returns
+// what puts the mode back. It mirrors the transfer engine's existingDir:
+// being refused the change means the directory is someone else's, and the
+// writes are left to answer whether this user may make them.
+func openDir(dir string, mode fs.FileMode) (func() error, error) {
+	unchanged := func() error { return nil }
+
+	mode &= modeBits
+	if mode&ownerAccess == ownerAccess {
+		return unchanged, nil
+	}
+
+	err := os.Chmod(dir, mode|ownerAccess)
+	if errors.Is(err, fs.ErrPermission) {
+		return unchanged, nil
+	}
+
+	if err != nil {
+		return nil, err
+	}
+
+	return func() error { return os.Chmod(dir, mode) }, nil
 }
 
 // mergeEntry places one entry of a staged directory beneath an existing
@@ -163,7 +209,7 @@ func (p placer) mergeEntry(ctx context.Context, from, to string) error {
 		return fmt.Errorf("destination %q is not a directory", to)
 	}
 
-	return p.mergeDir(ctx, from, to, info.Mode().Perm())
+	return p.mergeDir(ctx, from, to, existing.Mode())
 }
 
 // copyEntry copies a staged file, link or tree to to, keeping modes, for
