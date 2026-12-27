@@ -19,10 +19,10 @@ func runMergeScript(t *testing.T, shell []string, src, dst string) (string, erro
 	return runScript(t, shell, mergeScript, src, dst)
 }
 
-func runScript(t *testing.T, shell []string, script, src, dst string) (string, error) {
+func runScript(t *testing.T, shell []string, script, src, dst string, more ...string) (string, error) {
 	t.Helper()
 
-	args := slices.Concat(shell[1:], []string{"-c", script, "sh", src, dst, "suffix"})
+	args := slices.Concat(shell[1:], []string{"-c", script, "sh", src, dst, "suffix"}, more)
 	out, err := exec.CommandContext(t.Context(), shell[0], args...).CombinedOutput() //nolint:gosec // A shell this file names.
 
 	return string(out), err
@@ -148,6 +148,38 @@ func TestMergeScriptOpensALinkedRoot(t *testing.T) {
 		assert.Equalf(t, "new", readPlaced(t, filepath.Join(release, "a.txt")), "%s", name)
 
 		info, err := os.Stat(release)
+		require.NoError(t, err)
+		assert.Equalf(t, os.FileMode(0o555), info.Mode().Perm(), "%s: the directory was left open", name)
+	}
+}
+
+// TestMergeScriptStopsWhenAsked checks a merge told to stop does so before
+// its next entry, and closes the directory it had open.
+func TestMergeScriptStopsWhenAsked(t *testing.T) {
+	t.Parallel()
+
+	// Asks for the stop as the first entry lands, from inside the merge.
+	const stopping = `mv() { command mv "$@"; status=$?; : > "$stop"; return $status; }
+`
+
+	for name, shell := range mergeShells(t) {
+		dir := t.TempDir()
+		src, dst := filepath.Join(dir, "staged"), filepath.Join(dir, "dest")
+		locked := filepath.Join(dst, "locked")
+
+		writePlaceFixture(t, filepath.Join(src, "locked", "a.txt"), "new")
+		writePlaceFixture(t, filepath.Join(src, "locked", "b.txt"), "new")
+		require.NoError(t, os.MkdirAll(locked, 0o755))
+		require.NoError(t, os.Chmod(locked, 0o555))
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+
+		out, err := runScript(t, shell, stopping+mergeScript, src, dst, filepath.Join(dir, "stop"))
+		require.Errorf(t, err, "%s: a merge cut short was reported as a success", name)
+		assert.Containsf(t, out, "stopped before", "%s", name)
+		assert.Equalf(t, "new", readPlaced(t, filepath.Join(locked, "a.txt")), "%s: what had landed must stay", name)
+		assert.NoFileExistsf(t, filepath.Join(locked, "b.txt"), "%s: the merge went on", name)
+
+		info, err := os.Stat(locked)
 		require.NoError(t, err)
 		assert.Equalf(t, os.FileMode(0o555), info.Mode().Perm(), "%s: the directory was left open", name)
 	}
