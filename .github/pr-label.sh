@@ -30,10 +30,11 @@ fi
 # spells the rest: an optional scope, an optional breaking marker.
 for rule in \
 	'feat:feature' \
+	'perf:performance' \
 	'fix:fix' \
 	'test:test' \
 	'docs:documentation' \
-	'build|ci|refactor|chore|style|perf:chore'; do
+	'build|ci|refactor|chore|style:chore'; do
 	types=${rule%:*}
 	label=${rule##*:}
 
