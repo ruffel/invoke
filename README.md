@@ -491,6 +491,12 @@ way leaves the files it had already delivered, so a caller that needs the
 whole tree or none of it has to transfer it somewhere else and move it
 into place itself.
 
+A file that was being written when an SSH connection was lost leaves a
+temporary file, named `.invoke-` and a random suffix, beside its
+destination: the connection that would have removed it is the one that
+went. The error names each one. Nothing removes them later, and a retry
+that succeeds does not report them.
+
 **A retry does not reconnect by itself.** An SSH `Environment` is one
 connection, made by `ssh.New` and never redialed. Once it is lost, every
 later call on it fails, and so does every retry, of a transfer as much as

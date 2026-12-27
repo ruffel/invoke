@@ -19,10 +19,13 @@ package transfer
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"sort"
+	"strings"
+	"sync"
 
 	"github.com/ruffel/invoke"
 )
@@ -115,6 +118,10 @@ type FS interface {
 // routes — an upload to the host the caller is running on, say — cannot be
 // recognized as overlapping, and copying a directory into its own subtree
 // that way will recurse into what it is writing.
+//
+// A failed copy removes its temporary files. One it could not remove,
+// because the connection it would have used is what failed, is named in
+// the error: nothing else will ever clean it up.
 func Copy(ctx context.Context, src FS, srcPath string, dst FS, dstPath string, cfg invoke.TransferConfig) error {
 	// Checked before anything is created, so a caller whose deadline has
 	// already expired never sees success and never leaves a destination
@@ -131,7 +138,14 @@ func Copy(ctx context.Context, src FS, srcPath string, dst FS, dstPath string, c
 			"name the destination itself, not the directory to place it in", dstPath)
 	}
 
-	e := endpoints{src: src, dst: dst}
+	e := endpoints{src: src, dst: dst, left: &leftovers{}}
+
+	return e.left.name(e.copy(ctx, srcPath, dstPath, cfg))
+}
+
+// copy is Copy once the destination's name has been accepted.
+func (e endpoints) copy(ctx context.Context, srcPath, dstPath string, cfg invoke.TransferConfig) error {
+	src, dst := e.src, e.dst
 
 	absSrc, err := src.Abs(srcPath)
 	if err != nil {
@@ -199,6 +213,46 @@ func followSource(fsys FS, path string) (string, fs.FileInfo, error) {
 // endpoints carries the two sides of one transfer through the copy.
 type endpoints struct {
 	src, dst FS
+
+	// left collects the temporary files the transfer could not remove.
+	left *leftovers
+}
+
+// leftovers records temporary files a failed transfer could not remove,
+// from however many workers were writing one.
+type leftovers struct {
+	mu    sync.Mutex
+	paths []string
+}
+
+func (l *leftovers) add(path string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.paths = append(l.paths, path)
+}
+
+// name adds the files left behind to err, which it still wraps, or
+// returns err as it is when there are none.
+func (l *leftovers) name(err error) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if err == nil || len(l.paths) == 0 {
+		return err
+	}
+
+	sort.Strings(l.paths)
+
+	return fmt.Errorf("%w (temporary files left at the destination: %s)", err, strings.Join(l.paths, ", "))
+}
+
+// discard removes a temporary entry of a copy that failed, recording one
+// that would not go.
+func (e endpoints) discard(tmp string) {
+	if err := e.dst.Remove(tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		e.left.add(tmp)
+	}
 }
 
 // treeContext carries per-transfer state through the walk.
@@ -581,7 +635,7 @@ func (e endpoints) replaceWithSymlink(linkTarget, dst string) error {
 	}
 
 	if err := e.dst.Rename(tmp, dst); err != nil {
-		_ = e.dst.Remove(tmp)
+		e.discard(tmp)
 
 		return err
 	}
@@ -622,13 +676,14 @@ func (e endpoints) copyFile(ctx context.Context, src, dst, rel string, srcMode f
 
 	if err := writeFile(ctx, tmp, in, rel, info.Size(), srcMode, cfg); err != nil {
 		_ = tmp.Close()
-		_ = e.dst.Remove(tmpPath)
+
+		e.discard(tmpPath)
 
 		return err
 	}
 
 	if err := e.dst.Rename(tmpPath, dst); err != nil {
-		_ = e.dst.Remove(tmpPath)
+		e.discard(tmpPath)
 
 		return err
 	}
