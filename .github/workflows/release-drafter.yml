@@ -72,6 +72,7 @@ jobs:
               breaking) colour=b60205 ;;
               security) colour=d93f0b ;;
               feature) colour=0e8a16 ;;
+              performance) colour=fbca04 ;;
               fix) colour=1d76db ;;
               test) colour=5319e7 ;;
               documentation) colour=0075ca ;;

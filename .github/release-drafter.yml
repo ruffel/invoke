@@ -40,6 +40,9 @@ categories:
     when:
       labels: ['feature']
     semver-increment: minor
+  - title: 'Performance'
+    when:
+      labels: ['performance']
   - title: 'Fixes'
     when:
       labels: ['fix']
