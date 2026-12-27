@@ -33,6 +33,8 @@ const (
 )
 
 // TransferProgress reports the progress of one file within a transfer.
+// Every file copied reports at least once, an empty one with zero for both
+// Current and Total.
 //
 // Callbacks may be invoked from a different goroutine than the caller's,
 // depending on the provider's transport — and when a transfer copies

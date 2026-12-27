@@ -79,6 +79,7 @@ type defects struct {
 	flattenModes             bool // force a fixed mode, ignoring source and option
 	dropModeOption           bool // strip WithMode from the options
 	modeOverrideOnDirs       bool // apply a WithMode override to directories too
+	dropEmptyProgress        bool // report nothing for a file with nothing in it
 	destroyOnFailure         bool // clobber the upload destination when a transfer fails
 	destroyDownloadOnFailure bool // clobber the local destination when a download fails
 	replaceTrees             bool // delete an existing destination before a transfer, replacing rather than merging
@@ -716,6 +717,15 @@ func (m *misbehaveEnv) mutateTransferConfig(cfg invoke.TransferConfig) invoke.Tr
 		}
 	}
 
+	if m.d.dropEmptyProgress && cfg.Progress != nil {
+		forward := cfg.Progress
+		cfg.Progress = func(p invoke.TransferProgress) {
+			if p.Total != 0 {
+				forward(p)
+			}
+		}
+	}
+
 	if m.d.replayStaleProgress && cfg.Progress != nil {
 		forward := cfg.Progress
 
@@ -1140,6 +1150,7 @@ func defectCatalog() []defectCase {
 		{name: "missing source not a missing file", contract: "transfer/missing-source-does-not-exist", defects: defects{plainMissingSource: true}},
 		{name: "uploaded tree replaces the destination", contract: "transfer/tree-upload-merges-into-existing", defects: defects{replaceTrees: true}},
 		{name: "downloaded tree replaces the destination", contract: "transfer/download-merges-into-existing", defects: defects{replaceTrees: true}},
+		{name: "empty file unreported", contract: "transfer/empty-files-report-progress", defects: defects{dropEmptyProgress: true}},
 		{name: "transfer ignores cancel", contract: "transfer/canceled-before-start-does-nothing", defects: defects{transferIgnoresCancel: true}},
 
 		{name: "pretend TTY", contract: "tty/allocates-terminal", defects: defects{claimTTY: true}},

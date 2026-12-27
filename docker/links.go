@@ -136,9 +136,12 @@ func followStagedLink(
 		reader = &progressReader{inner: reader, path: filepath.ToSlash(rel), total: info.Size(), fn: cfg.Progress}
 	}
 
-	if err := replaceWithCopy(hostPath, reader); err != nil {
+	written, err := replaceWithCopy(hostPath, reader)
+	if err != nil {
 		return err
 	}
+
+	reportEmpty(written, filepath.ToSlash(rel), info.Size(), cfg)
 
 	fileModes[hostPath] = mode
 
@@ -306,31 +309,33 @@ func splitPath(p string) []string {
 
 // replaceWithCopy puts the content read from r in place of the link at
 // to, in one rename. It is left readable and writable by its owner; the
-// mode it is to carry is applied with the rest of the tree's.
-func replaceWithCopy(to string, r io.Reader) error {
+// mode it is to carry is applied with the rest of the tree's. It returns
+// how many bytes the copy holds.
+func replaceWithCopy(to string, r io.Reader) (int64, error) {
 	tmp, err := os.CreateTemp(filepath.Dir(to), ".invoke-follow-*")
 	if err != nil {
-		return err
+		return 0, err
 	}
 
-	if _, err := io.Copy(tmp, r); err != nil {
+	written, err := io.Copy(tmp, r)
+	if err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(tmp.Name())
 
-		return err
+		return 0, err
 	}
 
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(tmp.Name())
 
-		return err
+		return 0, err
 	}
 
 	if err := os.Rename(tmp.Name(), to); err != nil {
 		_ = os.Remove(tmp.Name())
 
-		return err
+		return 0, err
 	}
 
-	return nil
+	return written, nil
 }

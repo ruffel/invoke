@@ -683,6 +683,9 @@ func writeFile(ctx context.Context, tmp WriteFile, src io.Reader, rel string, to
 // per-chunk granularity. Every other source is read from here, and the
 // reader chain restates the source's size where a destination that
 // schedules its writes looks for it.
+//
+// A file with nothing in it moves no bytes to report, so its one event is
+// sent here: a caller counting files by their progress counts it too.
 func copyContent(ctx context.Context, tmp WriteFile, src io.Reader, rel string, total int64, cfg invoke.TransferConfig) error {
 	if streaming, ok := src.(io.WriterTo); ok {
 		writer := io.Writer(&ctxWriter{ctx: ctx, inner: tmp})
@@ -696,7 +699,9 @@ func copyContent(ctx context.Context, tmp WriteFile, src io.Reader, rel string, 
 			}
 		}
 
-		_, err := streaming.WriteTo(writer)
+		n, err := streaming.WriteTo(writer)
+
+		reportEmpty(n, err, rel, total, cfg)
 
 		return err
 	}
@@ -712,9 +717,18 @@ func copyContent(ctx context.Context, tmp WriteFile, src io.Reader, rel string, 
 		}
 	}
 
-	_, err := io.Copy(tmp, &sizedReader{inner: reader, size: total})
+	n, err := io.Copy(tmp, &sizedReader{inner: reader, size: total})
+
+	reportEmpty(n, err, rel, total, cfg)
 
 	return err
+}
+
+// reportEmpty reports a file that was copied without a byte moving.
+func reportEmpty(copied int64, err error, rel string, total int64, cfg invoke.TransferConfig) {
+	if cfg.Progress != nil && err == nil && copied == 0 {
+		cfg.Progress(invoke.TransferProgress{Path: rel, Total: total})
+	}
 }
 
 // ctxReader fails the next Read once the context is done, so a transfer

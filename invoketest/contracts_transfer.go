@@ -69,6 +69,7 @@ func transferContracts() []TestCase {
 		transferFollowRejectsEscapes(),
 		transferSpecialFiles(),
 		transferProgressTotals(),
+		emptyFilesReportProgress(),
 		transferConcurrentCopiesDeliverTheTree(),
 		transferConcurrencyOneIsSequential(),
 		transferSamePathPreservesSource(),
@@ -1014,7 +1015,7 @@ func transferConcurrentCopiesDeliverTheTree() TestCase {
 
 			for rel, content := range want {
 				if content == "" {
-					continue // An empty file may legitimately report no progress.
+					continue // empty-files-report-progress covers these.
 				}
 
 				assert.Equalf(t, int64(len(content)), current[rel],
@@ -1136,6 +1137,50 @@ func transferTreeMergesIntoExisting() TestCase {
 				"a file the tree carries must replace its namesake")
 			assert.Equal(t, "added", readHostFile(t, filepath.Join(local, "added.txt")))
 			assert.Equal(t, "added deep", readHostFile(t, filepath.Join(local, "sub", "added.txt")))
+		},
+	}
+}
+
+// emptyFilesReportProgress pins that progress accounts for every file. A
+// file with nothing in it moves no bytes, and a caller counting the files
+// that have reported would otherwise never reach the end of the tree.
+func emptyFilesReportProgress() TestCase {
+	return TestCase{
+		Category:    CategoryTransfer,
+		Name:        "empty-files-report-progress",
+		Description: "A zero-byte file reports progress once, with zero for both Current and Total, in both directions",
+		Run: func(t T, env invoke.Environment) {
+			srcDir := t.TempDir()
+			writeHostFixture(t, srcDir, "empty.txt", "")
+			writeHostFixture(t, srcDir, "full.txt", "content")
+
+			var (
+				mu     sync.Mutex
+				events []invoke.TransferProgress
+			)
+
+			record := invoke.WithProgress(func(p invoke.TransferProgress) {
+				mu.Lock()
+				defer mu.Unlock()
+
+				if p.Path == "empty.txt" {
+					events = append(events, p)
+				}
+			})
+
+			want := []invoke.TransferProgress{{Path: "empty.txt"}}
+
+			remote := "/tmp/invoke-xfer-" + rand.Text()
+			defer cleanupTargetPath(t, env, remote)
+
+			require.NoError(t, env.Upload(t.Context(), srcDir, remote, record), "Upload")
+			assert.Equal(t, want, events, "an empty file's progress on Upload")
+
+			events = nil
+
+			local := filepath.Join(t.TempDir(), "downloaded")
+			require.NoError(t, env.Download(t.Context(), remote, local, record), "Download")
+			assert.Equal(t, want, events, "an empty file's progress on Download")
 		},
 	}
 }
