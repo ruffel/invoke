@@ -309,18 +309,23 @@ func (p *process) stop() {
 	p.attach.Close()
 }
 
-// finished reports whether the daemon has the command as no longer
-// running. An inspect that fails says nothing either way, and is taken as
-// still running: abandoning a command that had finished costs only its
-// outcome, where waiting on one that had not is the hang stop exists to
-// avoid.
+// finished reports whether the daemon has the command as over. An inspect
+// that fails says nothing either way, and is taken as still running:
+// abandoning a command that had finished costs only its outcome, where
+// waiting on one that had not is the hang stop exists to avoid.
+//
+// Not running is not enough to go by. The daemon opens the stream before
+// it starts the command, and until then it calls the command not running
+// too, with no process id and an exit code of zero. A command that is over
+// kept its process id, and one that could not be started has a failing
+// status.
 func (p *process) finished() bool {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(context.Background()), p.env.cfg.timeout())
 	defer cancel()
 
 	inspect, err := p.env.client.ExecInspect(ctx, p.execID, client.ExecInspectOptions{})
 
-	return err == nil && !inspect.Running
+	return err == nil && !inspect.Running && (inspect.PID != 0 || inspect.ExitCode != 0)
 }
 
 // discard tears down an exec that was created but never handed back,
