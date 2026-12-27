@@ -130,9 +130,10 @@ func WithProgress(fn func(TransferProgress)) TransferOption {
 	}
 }
 
-// WithConcurrency sets how many files a tree transfer may copy at once.
+// WithConcurrency sets how many files a tree transfer may copy at once,
+// and how many directories it may create or list beside them.
 //
-// 1 is a guarantee: files copy strictly sequentially and progress
+// 1 is a guarantee: everything is copied strictly in turn and progress
 // events never interleave across files. Higher values are advisory —
 // a provider that copies file-by-file overlaps up to n per-file
 // round-trip chains, while one whose transport moves whole trees
@@ -143,8 +144,9 @@ func WithProgress(fn func(TransferProgress)) TransferOption {
 // failures a transfer reports is not deterministic.
 //
 // Values below 1 are treated as unset: the provider's default applies —
-// remote targets pick a small worker pool, local copies stay
-// sequential.
+// ssh copies up to 64 files at once, of which up to 8 may be large, and
+// local copies stay sequential. A server that allows a login fewer open
+// files than that needs a lower value here.
 func WithConcurrency(n int) TransferOption {
 	return func(c *TransferConfig) {
 		c.Concurrency = n

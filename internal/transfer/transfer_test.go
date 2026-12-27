@@ -686,7 +686,9 @@ type hintingFS struct {
 	*rendezvousFS
 }
 
-func (hintingFS) CopyConcurrency() int { return 2 }
+func (hintingFS) CopyConcurrency() transfer.Concurrency {
+	return transfer.Concurrency{Entries: 2, Large: 2}
+}
 
 // TestTreeCopyHonorsTheSideHint pins that a side's advertised
 // concurrency engages the pool with no option from the caller. The
