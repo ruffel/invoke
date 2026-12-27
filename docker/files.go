@@ -59,7 +59,7 @@ func (e *Environment) transfer(ctx context.Context, op string, run func(context.
 	// Asked even of a copy that finished: Close stopped it, whether or
 	// not its last bytes had already been written.
 	if lifetime.Ended(opCtx) {
-		return fmt.Errorf("docker: %s: stopped by Close: %w", op, invoke.ErrClosed)
+		return carryResidue(fmt.Errorf("docker: %s: stopped by Close: %w", op, invoke.ErrClosed), err)
 	}
 
 	return err
@@ -115,7 +115,7 @@ func (e *Environment) upload(ctx context.Context, localPath, remotePath string, 
 		return fmt.Errorf("docker: upload: %w", err)
 	}
 
-	if err := e.mergeRemote(ctx, path.Join(staging, name), dst); err != nil {
+	if err := e.mergeRemote(ctx, staging, name, dst); err != nil {
 		return fmt.Errorf("docker: upload: %w", err)
 	}
 
@@ -339,23 +339,81 @@ func (e *Environment) makeRemoteDir(ctx context.Context, dir string) error {
 	return nil
 }
 
-// mergeRemote moves a staged arrival into place inside the container, by
-// the rules mergeScript sets out, and reports the refusal it prints.
-func (e *Environment) mergeRemote(ctx context.Context, src, dst string) error {
-	out, code, err := e.runRaw(ctx, []string{"sh", "-c", mergeScript, "sh", src, dst, rand.Text()})
-	if err != nil {
+// mergeRemote moves the arrival called name in staging into place inside
+// the container, by the rules mergeScript sets out, and reports the refusal
+// it prints.
+//
+// The merge may have a read-only directory open, and closes it on its way
+// out. So one that is canceled is asked to stop and waited for, rather than
+// let go of while it is still at work. The wait is bounded, and running out
+// is reported, since what the merge had open is then not known to be closed.
+func (e *Environment) mergeRemote(ctx context.Context, staging, name, dst string) error {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 
-	if code != 0 {
-		if msg := strings.TrimSpace(out); msg != "" {
-			return fmt.Errorf("moving the transfer into place at %q failed: %s", dst, msg)
-		}
+	suffix := rand.Text()
+	stop := path.Join(staging, ".invoke-stop-"+suffix)
 
+	detached := context.WithoutCancel(ctx)
+
+	mergeCtx, abandon := context.WithCancel(detached)
+	defer abandon()
+
+	merged := make(chan error, 1)
+
+	go func() { merged <- e.runMerge(mergeCtx, path.Join(staging, name), dst, suffix, stop) }()
+
+	select {
+	case err := <-merged:
+		return err
+	case <-ctx.Done():
+	}
+
+	graceCtx, cancel := context.WithTimeout(detached, e.cfg.timeout())
+	defer cancel()
+
+	// Not checked: a merge that never hears of it runs to its end, or to
+	// the end of the wait, and either way that is what gets reported.
+	_ = e.makeRemoteDir(graceCtx, stop)
+
+	select {
+	case err := <-merged:
+		return carryResidue(ctx.Err(), err)
+	case <-graceCtx.Done():
+		return &residueError{err: ctx.Err(), left: unconfirmedMerge(dst)}
+	}
+}
+
+// runMerge runs mergeScript. A merge that did not say how it ended, and one
+// that says it could not close a directory, leave something behind.
+func (e *Environment) runMerge(ctx context.Context, src, dst, suffix, stop string) error {
+	out, code, err := e.runRaw(ctx, []string{"sh", "-c", mergeScript, "sh", src, dst, suffix, stop})
+	if err != nil {
+		return &residueError{err: err, left: unconfirmedMerge(dst)}
+	}
+
+	if code == 0 {
+		return nil
+	}
+
+	msg := strings.TrimSpace(out)
+	if msg == "" {
 		return fmt.Errorf("moving the transfer into place at %q failed", dst)
 	}
 
-	return nil
+	failed := fmt.Errorf("moving the transfer into place at %q failed: %s", dst, msg)
+	if strings.Contains(msg, mergeLeftOpen) {
+		return &residueError{left: failed}
+	}
+
+	return failed
+}
+
+// unconfirmedMerge is what is known of a merge that was never heard from
+// again.
+func unconfirmedMerge(dst string) error {
+	return fmt.Errorf("the move into place at %q may still be running, and read-only directories there may be left writable", dst)
 }
 
 // removeRemote deletes a staging directory, best effort and detached from

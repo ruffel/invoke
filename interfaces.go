@@ -42,7 +42,9 @@ type Environment interface {
 	// existing destination), and missing parent directories at the
 	// destination are created. A tree merges into a directory already at
 	// the destination, as cp and rsync do: the files it carries replace
-	// their namesakes, and nothing else there is removed. Canceling ctx
+	// their namesakes, and nothing else there is removed. A directory
+	// already there keeps its own mode, and one the transfer creates gets
+	// its source's. Canceling ctx
 	// stops the transfer and returns an error matching ctx.Err(): files
 	// already delivered stay whole, and no partial file is left behind.
 	//

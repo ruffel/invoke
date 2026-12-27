@@ -8,6 +8,7 @@ import (
 
 	"github.com/ruffel/invoke"
 	"github.com/ruffel/invoke/internal/lifetime"
+	"github.com/ruffel/invoke/internal/residue"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -93,6 +94,35 @@ func TestRunReportsAnOperationCloseStopped(t *testing.T) {
 
 	err := <-result
 	require.ErrorIs(t, err, invoke.ErrClosed, "an operation Close stopped reports it, whatever it returned")
+}
+
+// TestAnOperationCloseStoppedSaysWhatItLeftBehind checks reporting Close in
+// place of the operation's own error keeps the one part of it nothing else
+// will ever say, and not the failure that came with it.
+func TestAnOperationCloseStoppedSaysWhatItLeftBehind(t *testing.T) {
+	t.Parallel()
+
+	life := lifetime.New()
+	started := make(chan struct{})
+	result := make(chan error, 1)
+	cause := errors.New("connection lost")
+
+	go func() {
+		result <- life.Run(t.Context(), func(ctx context.Context) error {
+			close(started)
+			<-ctx.Done()
+
+			return &residue.Error{Err: cause, Left: errors.New("/srv/.invoke-x.tmp left behind")}
+		})
+	}()
+
+	<-started
+	life.Close()
+
+	err := <-result
+	require.ErrorIs(t, err, invoke.ErrClosed)
+	require.NotErrorIs(t, err, cause)
+	assert.ErrorContains(t, err, "/srv/.invoke-x.tmp left behind")
 }
 
 func TestRunAndEnterRefuseAfterClose(t *testing.T) {

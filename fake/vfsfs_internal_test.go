@@ -181,14 +181,11 @@ func TestTransfersFollowALinkedParent(t *testing.T) {
 
 		e := linkedRelease(t)
 
-		src := t.TempDir()
-		require.NoError(t, os.Chmod(src, 0o700))
-
-		require.NoError(t, e.Upload(t.Context(), src, "/srv/current"))
+		require.NoError(t, vfsFS{e.fs}.Chmod("/srv/current", 0o700))
 
 		node, ok := e.fs.snapshot("/srv/release-1")
 		require.True(t, ok)
-		assert.Equal(t, fs.FileMode(0o700), node.mode.Perm(), "the root's mode belongs to the directory, not the link")
+		assert.Equal(t, fs.FileMode(0o700), node.mode.Perm(), "the mode belongs to the directory, not the link")
 	})
 }
 

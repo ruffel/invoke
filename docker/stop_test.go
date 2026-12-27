@@ -20,6 +20,9 @@ import (
 type unkillableClient struct {
 	client.APIClient
 
+	// inspect is what the daemon says of the caller's command.
+	inspect client.ExecInspectResult
+
 	mu    sync.Mutex
 	next  int
 	cmds  map[string][]string
@@ -55,7 +58,7 @@ func (c *unkillableClient) ExecAttach(_ context.Context, id string, _ client.Exe
 
 func (c *unkillableClient) ExecInspect(_ context.Context, id string, _ client.ExecInspectOptions) (client.ExecInspectResult, error) {
 	if c.isCommand(id) {
-		return client.ExecInspectResult{Running: true}, nil
+		return c.inspect, nil
 	}
 
 	c.mu.Lock()
@@ -106,23 +109,36 @@ func (c *unkillableClient) end() {
 // Waiting for such a command holds them for as long as it runs. It is let
 // go instead, as a command in a container without a shell is, and the
 // outcome says so.
+//
+// The daemon opens the stream before it starts the command, and until it
+// has, it answers as it would for one that is over. That is a command
+// still to be let go of: read as finished, it was waited for.
 func TestACommandTheKillCannotReachIsLetGo(t *testing.T) {
 	t.Parallel()
 
+	closing := func(env *Environment, _ context.CancelFunc) { _ = env.Close() }
+	canceling := func(_ *Environment, cancel context.CancelFunc) { cancel() }
+
+	running := client.ExecInspectResult{Running: true, PID: 42}
+	unstarted := client.ExecInspectResult{}
+
 	tests := []struct {
-		name string
-		stop func(env *Environment, cancel context.CancelFunc)
-		want error
+		name    string
+		stop    func(env *Environment, cancel context.CancelFunc)
+		inspect client.ExecInspectResult
+		want    error
 	}{
-		{name: "Close", stop: func(env *Environment, _ context.CancelFunc) { _ = env.Close() }, want: invoke.ErrClosed},
-		{name: "cancellation", stop: func(_ *Environment, cancel context.CancelFunc) { cancel() }, want: context.Canceled},
+		{name: "Close", stop: closing, inspect: running, want: invoke.ErrClosed},
+		{name: "cancellation", stop: canceling, inspect: running, want: context.Canceled},
+		{name: "Close before it starts", stop: closing, inspect: unstarted, want: invoke.ErrClosed},
+		{name: "cancellation before it starts", stop: canceling, inspect: unstarted, want: context.Canceled},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			stub := &unkillableClient{cmds: make(map[string][]string)}
+			stub := &unkillableClient{inspect: tt.inspect, cmds: make(map[string][]string)}
 
 			t.Cleanup(stub.end)
 
@@ -165,4 +181,46 @@ func TestACommandTheKillCannotReachIsLetGo(t *testing.T) {
 			assert.Positive(t, stub.killsSent(), "a kill must have been tried before the command was let go")
 		})
 	}
+}
+
+// TestFinishedTellsACommandThatIsOverFromOneNotStarted pins what the
+// daemon's answer is read as. Both are reported as not running, and only
+// a command that is over has a process id or a failing status to show.
+func TestFinishedTellsACommandThatIsOverFromOneNotStarted(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		inspect client.ExecInspectResult
+		want    bool
+	}{
+		{name: "not started", inspect: client.ExecInspectResult{}, want: false},
+		{name: "starting", inspect: client.ExecInspectResult{Running: true}, want: false},
+		{name: "running", inspect: client.ExecInspectResult{Running: true, PID: 42}, want: false},
+		{name: "succeeded", inspect: client.ExecInspectResult{PID: 42}, want: true},
+		{name: "failed", inspect: client.ExecInspectResult{PID: 42, ExitCode: 1}, want: true},
+		{name: "could not be started", inspect: client.ExecInspectResult{ExitCode: 127}, want: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			stub := &inspectClient{inspect: tt.inspect}
+			p := &process{env: &Environment{client: stub, cfg: &Config{Timeout: time.Second}}}
+
+			assert.Equal(t, tt.want, p.finished())
+		})
+	}
+}
+
+// inspectClient answers every inspect the same way.
+type inspectClient struct {
+	client.APIClient
+
+	inspect client.ExecInspectResult
+}
+
+func (c *inspectClient) ExecInspect(context.Context, string, client.ExecInspectOptions) (client.ExecInspectResult, error) {
+	return c.inspect, nil
 }

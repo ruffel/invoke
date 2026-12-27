@@ -25,7 +25,8 @@ const (
 
 	// SymlinkFollow copies the link target's content in place of the
 	// link. Following never escapes the transfer root; a link pointing
-	// outside it fails the transfer with an error naming the link.
+	// outside it fails the transfer with an error naming the link. So
+	// does a link to a directory, which is not followed into.
 	SymlinkFollow
 
 	// SymlinkSkip omits links from the transfer.
@@ -33,6 +34,8 @@ const (
 )
 
 // TransferProgress reports the progress of one file within a transfer.
+// Every file copied reports at least once, an empty one with zero for both
+// Current and Total.
 //
 // Callbacks may be invoked from a different goroutine than the caller's,
 // depending on the provider's transport — and when a transfer copies

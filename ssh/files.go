@@ -12,6 +12,7 @@ import (
 
 	"github.com/pkg/sftp"
 	"github.com/ruffel/invoke"
+	"github.com/ruffel/invoke/internal/residue"
 	"github.com/ruffel/invoke/internal/transfer"
 	"golang.org/x/crypto/ssh"
 )
@@ -19,6 +20,12 @@ import (
 // errCanceled reports setup losing a race with the transfer's own
 // cancellation; the caller reports ctx.Err() instead.
 var errCanceled = errors.New("transfer canceled during setup")
+
+// errUnconfirmed is what is known of a canceled copy whose server stopped
+// answering before it had cleaned up. The copy is still waiting on that
+// server, so it cannot say which paths are affected.
+var errUnconfirmed = errors.New("the server stopped answering before the transfer could clean up: " +
+	"temporary files may be left at the destination, and read-only directories left writable")
 
 // sftpIdleGrace is how long a canceled transfer's session may go without
 // a byte from the server before it is torn down under the copy that is
@@ -116,9 +123,7 @@ func (e *Environment) runSession(ctx context.Context, op string, run func(contex
 		return classifyTransfer(op, result.err)
 
 	case <-ctx.Done():
-		session.unwind(done, sftpIdleGrace)
-
-		return fmt.Errorf("ssh: %s: %w", op, ctx.Err())
+		return residue.Carry(fmt.Errorf("ssh: %s: %w", op, ctx.Err()), session.unwind(done, sftpIdleGrace))
 	}
 }
 
@@ -240,7 +245,8 @@ func (s *sftpSession) started() bool {
 }
 
 // unwind waits for a canceled copy to finish and tears the session down
-// if it cannot.
+// if it cannot. It returns the copy's own error, for what that says was
+// left behind, or [errUnconfirmed] when the copy never got to say.
 //
 // A copy that notices the cancellation removes the temp file it was
 // writing on the way out, and needs this session to do it: closing the
@@ -256,32 +262,42 @@ func (s *sftpSession) started() bool {
 // own requests. So the setup or copy still in flight is left to end when
 // the keepalive or Close drops the connection, and anything it opens
 // after this is refused by adoptSession or adoptClient and closed.
-func (s *sftpSession) unwind(done <-chan transferResult, idle time.Duration) {
+func (s *sftpSession) unwind(done <-chan transferResult, idle time.Duration) error {
 	// Before the client exists there is no copy holding the session and
 	// no temp file to remove: the round trip in flight is part of setup,
 	// which only teardown can end.
-	if s.started() && !wentSilent(done, s.idleFor, idle) {
-		return
+	if !s.started() {
+		s.abandon()
+
+		return nil
 	}
 
-	s.abandon()
+	result, silent := wentSilent(done, s.idleFor, idle)
+	if silent {
+		s.abandon()
+
+		return &residue.Error{Left: errUnconfirmed}
+	}
+
+	return result.err
 }
 
-// wentSilent waits for the copy to finish, reporting true instead if the
-// session first goes idle for the given duration. idleFor is passed in so
-// the decision can be tested without a live session.
-func wentSilent(done <-chan transferResult, idleFor func() time.Duration, idle time.Duration) bool {
+// wentSilent waits for the copy to finish and returns its result,
+// reporting true instead if the session first goes idle for the given
+// duration. idleFor is passed in so the decision can be tested without a
+// live session.
+func wentSilent(done <-chan transferResult, idleFor func() time.Duration, idle time.Duration) (transferResult, bool) {
 	ticker := time.NewTicker(max(idle/idleChecks, time.Millisecond))
 	defer ticker.Stop()
 
 	for {
 		select {
-		case <-done:
-			return false
+		case result := <-done:
+			return result, false
 
 		case <-ticker.C:
 			if idleFor() >= idle {
-				return true
+				return transferResult{}, true
 			}
 		}
 	}

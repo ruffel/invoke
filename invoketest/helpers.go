@@ -375,10 +375,18 @@ func shellQuote(s string) string {
 func cleanupTargetPath(t T, env invoke.Environment, path string) {
 	t.Helper()
 
+	runBestEffort(t, env, "rm -rf "+shellQuote(path))
+}
+
+// runBestEffort runs a script on the target for its effect alone, ignoring
+// a target that cannot run it.
+func runBestEffort(t T, env invoke.Environment, script string) {
+	t.Helper()
+
 	ctx, cancel := context.WithTimeout(context.Background(), contractTimeout)
 	defer cancel()
 
-	if proc, err := env.Start(ctx, invoke.Shell("rm -rf "+shellQuote(path)), invoke.IO{}); err == nil {
+	if proc, err := env.Start(ctx, invoke.Shell(script), invoke.IO{}); err == nil {
 		_, _ = proc.Wait()
 	}
 }

@@ -1,9 +1,12 @@
 package ssh
 
 import (
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/pkg/sftp"
+	"github.com/ruffel/invoke/internal/residue"
 	"github.com/ruffel/invoke/internal/transfer"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -53,7 +56,8 @@ func TestCleanupIsBoundedBySilenceNotElapsedTime(t *testing.T) {
 
 	start := time.Now()
 
-	assert.False(t, wentSilent(done, idleFor, idle),
+	_, silent := wentSilent(done, idleFor, idle)
+	assert.False(t, silent,
 		"a session that is still answering must not be torn down under the copy cleaning up over it")
 
 	assert.Greater(t, time.Since(start), idle,
@@ -69,7 +73,8 @@ func TestASilentSessionIsTornDown(t *testing.T) {
 	never := make(chan transferResult)
 	silent := func() time.Duration { return time.Hour }
 
-	assert.True(t, wentSilent(never, silent, 40*time.Millisecond),
+	_, wasSilent := wentSilent(never, silent, 40*time.Millisecond)
+	assert.True(t, wasSilent,
 		"a session that has stopped answering must be torn down")
 }
 
@@ -88,7 +93,8 @@ func TestUnwindDoesNotWaitBeforeTheCopyHasASession(t *testing.T) {
 	finished := make(chan struct{})
 
 	go func() {
-		session.unwind(done, time.Hour)
+		_ = session.unwind(done, time.Hour)
+
 		close(finished)
 	}()
 
@@ -112,7 +118,7 @@ func TestUnwindDoesNotWaitForSetupToEnd(t *testing.T) {
 	finished := make(chan struct{})
 
 	go func() {
-		session.unwind(never, time.Hour)
+		_ = session.unwind(never, time.Hour)
 		session.close()
 		close(finished)
 	}()
@@ -124,6 +130,22 @@ func TestUnwindDoesNotWaitForSetupToEnd(t *testing.T) {
 	}
 
 	assert.False(t, session.adoptSession(nil), "a session opened after the transfer gave up must be refused")
+}
+
+// TestUnwindReturnsWhatTheCopyLeftBehind checks a canceled copy's own
+// error survives the wait for it: the cancellation is reported in its
+// place, and it is the only thing that names the files left on the target.
+func TestUnwindReturnsWhatTheCopyLeftBehind(t *testing.T) {
+	t.Parallel()
+
+	left := &residue.Error{Err: errCanceled, Left: errors.New("left behind")}
+	session := sftpSession{client: &sftp.Client{}}
+	session.touch()
+
+	done := make(chan transferResult, 1)
+	done <- transferResult{err: left}
+
+	assert.Equal(t, left, session.unwind(done, time.Hour))
 }
 
 // TestSFTPContainsTreatsTheRootAsItsOwnBoundary checks the remote side's

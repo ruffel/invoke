@@ -139,15 +139,23 @@ const killScript = `for _ in 1 2 3 4 5 6 7 8 9 10; do
 done
 exit 1`
 
+// mergeLeftOpen begins the line mergeScript prints about a directory whose
+// mode it could not put back.
+const mergeLeftOpen = "restoring the mode of"
+
 // mergeScript moves the staged arrival $1 into place at $2, merging a
 // tree into an existing directory as the transfer engine does, with $3
 // as the suffix of the temporary names it uses on the way. A refusal is
-// reported on stdout, which is what runRaw hands back.
+// reported on stdout, which is what runRaw hands back. It stops between
+// entries once $4 exists, which is how a canceled transfer ends it: letting
+// go of its stream would leave it running, with directories open.
 //
 // A tree lands in an existing directory by merging into it, as cp, scp
 // and rsync do: each file replaces its namesake, and what only the
 // destination holds is left alone. A directory already there is merged
-// into and given the source's mode; a symbolic link where the tree has a
+// into and keeps its own mode, opened for the merge if its owner cannot
+// write to it and closed again however the merge ends, except where it is
+// someone else's to change. A symbolic link where the tree has a
 // directory is refused rather than written through, and a file where it
 // has one, or a directory where it has a file, is an error rather than
 // something to delete. The root may be a link to a directory, which is
@@ -164,6 +172,7 @@ exit 1`
 // -T or not, so the link has to be out of the way.
 const mergeScript = `fail() { printf '%s\n' "$*"; exit 1; }
 suffix=$3
+stop=$4
 
 land() {
 	tmp="$2.invoke-new-$suffix"
@@ -188,10 +197,20 @@ place() {
 }
 
 merge() {
-	mode=$(stat -c %a "$1") || exit 1
 	chmod u+rwx "$1" || exit 1
+	mode=$(stat -L -c %a "$2") || exit 1
+	case $mode in
+	7?? | ?7??) ;;
+	*)
+		if chmod u+rwx "$2" 2>/dev/null; then
+			opened=$2
+			trap 'status=$?; chmod "$mode" "$opened" || fail "` + mergeLeftOpen + ` $opened failed"; exit $status' EXIT
+		fi
+		;;
+	esac
 	for e in "$1"/* "$1"/.[!.]* "$1"/..?*; do
 		[ -e "$e" ] || [ -L "$e" ] || continue
+		if [ -e "$stop" ]; then fail "stopped before $2 was complete"; fi
 		t="$2/${e##*/}"
 		if [ -d "$e" ] && [ ! -L "$e" ]; then
 			if [ -L "$t" ]; then fail "destination $t is a symbolic link; refusing to write the transferred tree through it"; fi
@@ -206,7 +225,6 @@ merge() {
 			( place "$e" "$t" ) || exit 1
 		fi
 	done
-	chmod "$mode" "$2" || exit 1
 }
 
 if [ -d "$1" ] && [ ! -L "$1" ]; then

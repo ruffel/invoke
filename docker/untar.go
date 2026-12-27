@@ -324,19 +324,24 @@ func extractFile(
 
 	defer func() { _ = file.Close() }()
 
+	rel := strings.TrimPrefix(filepath.ToSlash(header.Name), archiveRootPrefix(header.Name))
+
 	var reader io.Reader = &ctxReader{ctx: ctx, inner: tr}
 	if cfg.Progress != nil {
 		reader = &progressReader{
 			inner: reader,
-			path:  strings.TrimPrefix(filepath.ToSlash(header.Name), archiveRootPrefix(header.Name)),
+			path:  rel,
 			total: header.Size,
 			fn:    cfg.Progress,
 		}
 	}
 
-	if _, err := io.Copy(file, reader); err != nil {
+	written, err := io.Copy(file, reader)
+	if err != nil {
 		return err
 	}
+
+	reportEmpty(written, rel, header.Size, cfg)
 
 	// Applied after creation, so the process umask cannot narrow it.
 	if err := file.Chmod(mode); err != nil {

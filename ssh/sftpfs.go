@@ -113,8 +113,8 @@ func (f sftpFS) ReadDir(p string) ([]fs.FileInfo, error) {
 	return f.client.ReadDir(p)
 }
 
-// Mkdir creates one remote directory; the engine chmods walked
-// directories to their source's real mode afterward.
+// Mkdir creates one remote directory; the engine then gives it
+// its source's mode.
 func (f sftpFS) Mkdir(p string) error {
 	return f.client.Mkdir(p)
 }
@@ -161,7 +161,10 @@ func (f sftpFS) CreateExclusive(p string) (transfer.WriteFile, error) {
 
 	if err := file.Chmod(privateMode); err != nil {
 		_ = file.Close()
-		_ = f.client.Remove(p)
+
+		if removeErr := f.client.Remove(p); removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
+			return nil, &transfer.LeftoverError{Path: p, Err: err}
+		}
 
 		return nil, err
 	}

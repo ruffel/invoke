@@ -197,7 +197,17 @@ func writeFile(
 		return fmt.Errorf("%q changed size during transfer: wrote %d of %d bytes", srcPath, written, opened.Size())
 	}
 
+	reportEmpty(written, rel, opened.Size(), cfg)
+
 	return nil
+}
+
+// reportEmpty reports a file that was copied without a byte moving, which
+// the reader watching for bytes never saw.
+func reportEmpty(copied int64, rel string, total int64, cfg invoke.TransferConfig) {
+	if cfg.Progress != nil && copied == 0 {
+		cfg.Progress(invoke.TransferProgress{Path: rel, Total: total})
+	}
 }
 
 // writeSymlink records a link as a link, including one whose target does

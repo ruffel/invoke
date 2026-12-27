@@ -19,12 +19,16 @@ package transfer
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"sort"
+	"strings"
+	"sync"
 
 	"github.com/ruffel/invoke"
+	"github.com/ruffel/invoke/internal/residue"
 )
 
 // ReadFile is an open source file. Stat re-checks the open handle, so a
@@ -33,6 +37,19 @@ type ReadFile interface {
 	io.ReadCloser
 	Stat() (fs.FileInfo, error)
 }
+
+// LeftoverError is what [DataFS.CreateExclusive] fails with when it created
+// the file and could then neither finish preparing it nor remove it.
+type LeftoverError struct {
+	// Path is the file left behind.
+	Path string
+
+	// Err is why the file could not be prepared.
+	Err error
+}
+
+func (e *LeftoverError) Error() string { return e.Err.Error() }
+func (e *LeftoverError) Unwrap() error { return e.Err }
 
 // WriteFile is an exclusively created destination file being filled.
 type WriteFile interface {
@@ -77,7 +94,8 @@ type MetaFS interface {
 type DataFS interface {
 	Open(path string) (ReadFile, error)
 
-	// CreateExclusive creates path for writing, failing if it exists.
+	// CreateExclusive creates path for writing, failing if it exists. A
+	// failure that leaves the file behind is a [LeftoverError].
 	CreateExclusive(path string) (WriteFile, error)
 
 	// Rename moves oldPath over newPath, replacing any existing entry
@@ -115,6 +133,10 @@ type FS interface {
 // routes — an upload to the host the caller is running on, say — cannot be
 // recognized as overlapping, and copying a directory into its own subtree
 // that way will recurse into what it is writing.
+//
+// A failed copy removes its temporary files. One it could not remove,
+// because the connection it would have used is what failed, is named in
+// the error: nothing else will ever clean it up.
 func Copy(ctx context.Context, src FS, srcPath string, dst FS, dstPath string, cfg invoke.TransferConfig) error {
 	// Checked before anything is created, so a caller whose deadline has
 	// already expired never sees success and never leaves a destination
@@ -131,7 +153,14 @@ func Copy(ctx context.Context, src FS, srcPath string, dst FS, dstPath string, c
 			"name the destination itself, not the directory to place it in", dstPath)
 	}
 
-	e := endpoints{src: src, dst: dst}
+	e := endpoints{src: src, dst: dst, left: &leftovers{}}
+
+	return e.left.name(e.copy(ctx, srcPath, dstPath, cfg))
+}
+
+// copy is Copy once the destination's name has been accepted.
+func (e endpoints) copy(ctx context.Context, srcPath, dstPath string, cfg invoke.TransferConfig) error {
+	src, dst := e.src, e.dst
 
 	absSrc, err := src.Abs(srcPath)
 	if err != nil {
@@ -199,6 +228,49 @@ func followSource(fsys FS, path string) (string, fs.FileInfo, error) {
 // endpoints carries the two sides of one transfer through the copy.
 type endpoints struct {
 	src, dst FS
+
+	// left collects the temporary files the transfer could not remove.
+	left *leftovers
+}
+
+// leftovers records temporary files a failed transfer could not remove,
+// from however many workers were writing one.
+type leftovers struct {
+	mu    sync.Mutex
+	paths []string
+}
+
+func (l *leftovers) add(path string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	l.paths = append(l.paths, path)
+}
+
+// name adds the files left behind to err, which it still wraps, or
+// returns err as it is when there are none.
+func (l *leftovers) name(err error) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if err == nil || len(l.paths) == 0 {
+		return err
+	}
+
+	sort.Strings(l.paths)
+
+	return &residue.Error{
+		Err:  err,
+		Left: fmt.Errorf("temporary files left at the destination: %s", strings.Join(l.paths, ", ")),
+	}
+}
+
+// discard removes a temporary entry of a copy that failed, recording one
+// that would not go.
+func (e endpoints) discard(tmp string) {
+	if err := e.dst.Remove(tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		e.left.add(tmp)
+	}
 }
 
 // treeContext carries per-transfer state through the walk.
@@ -239,12 +311,22 @@ func (t treeContext) dispatch(ctx context.Context, task func(context.Context) er
 	return nil
 }
 
-// dirMode records a created directory's source mode for deferred
-// restoration.
+// dirMode records the mode a directory is to be left with, for one that
+// has to be more open than that while its contents are written.
 type dirMode struct {
 	path string
 	mode fs.FileMode
 }
+
+const (
+	// ownerAccess is what a directory has to allow its owner for entries
+	// to be put in it.
+	ownerAccess fs.FileMode = 0o700
+
+	// modeBits is every bit chmod sets: the permissions, and the special
+	// bits a directory may carry.
+	modeBits = fs.ModePerm | fs.ModeSetuid | fs.ModeSetgid | fs.ModeSticky
+)
 
 // guardOverlap rejects transfers that would destroy their own source: the
 // same path (or same file through different names), and a directory
@@ -314,9 +396,19 @@ func resolveExisting(fsys FS, path string) string {
 	}
 }
 
-// copyTree copies the directory tree rooted at absSrc to absDst. Directory
-// modes are recorded during the walk and applied deepest-first afterward,
-// so read-only source directories do not block their own contents.
+// copyTree copies the directory tree rooted at absSrc to absDst.
+//
+// A directory it creates is given its source's mode at once, and one that
+// was already there keeps its own, as cp leaves it: the caller asked for a
+// tree to be merged into it, not for it to be changed. Creating with the
+// final mode is what lets that be repeated, since a directory an
+// interrupted transfer made already has the mode a second one leaves.
+//
+// Either kind may deny its owner the access that writing into it needs.
+// That one is opened while the tree is copied, and given its own mode back
+// afterward, deepest first, whether the copy succeeded or not. Losing the
+// connection first leaves it open, which the error says: a later transfer
+// cannot tell that from a mode somebody chose, and will keep it.
 func (e endpoints) copyTree(ctx context.Context, absSrc, absDst string, cfg invoke.TransferConfig) error {
 	realRoot, err := e.src.Resolve(absSrc)
 	if err != nil {
@@ -328,18 +420,64 @@ func (e endpoints) copyTree(ctx context.Context, absSrc, absDst string, cfg invo
 		return err
 	}
 
-	if err := e.makeRoot(absDst); err != nil {
-		return err
+	var closing []dirMode
+
+	copyErr := e.makeRoot(absDst, rootInfo.Mode().Perm(), &closing)
+	if copyErr == nil {
+		copyErr = e.copyChildren(ctx, absSrc, absDst, realRoot, cfg, &closing)
 	}
 
+	if closeErr := e.closeDirs(closing); closeErr != nil {
+		return &residue.Error{Err: copyErr, Left: closeErr}
+	}
+
+	return copyErr
+}
+
+// closeDirs gives the directories opened for writing the modes they are to
+// be left with. Every one is tried, whatever becomes of the others. The
+// first failure is reported, with how many more there were: a transport's
+// own error need not name the directory, and one lost connection fails
+// them all alike.
+func (e endpoints) closeDirs(closing []dirMode) error {
+	var (
+		first  error
+		path   string
+		failed int
+	)
+
+	// Deepest entries first, so restoring a read-only mode on a parent
+	// cannot break a child's chmod.
+	for i := len(closing) - 1; i >= 0; i-- {
+		if err := e.dst.Chmod(closing[i].path, closing[i].mode); err != nil {
+			if failed == 0 {
+				first, path = err, closing[i].path
+			}
+
+			failed++
+		}
+	}
+
+	switch failed {
+	case 0:
+		return nil
+	case 1:
+		return fmt.Errorf("restoring the mode of directory %q: %w", path, first)
+	default:
+		return fmt.Errorf("restoring the mode of directory %q and %d more: %w", path, failed-1, first)
+	}
+}
+
+// copyChildren copies everything beneath a tree's root, returning once
+// every copy it started has finished or unwound.
+func (e endpoints) copyChildren(ctx context.Context, absSrc, absDst, realRoot string, cfg invoke.TransferConfig, closing *[]dirMode) error {
 	tctx := treeContext{cfg: cfg, realRoot: realRoot}
-	dirModes := []dirMode{{path: absDst, mode: rootInfo.Mode().Perm()}}
 
 	if workers := treeWorkers(cfg, e.src, e.dst); workers > 1 {
 		tctx.pool = newCopyPool(ctx, workers)
 	}
 
-	walkErr := e.walk(tctx.walkContext(ctx), absSrc, absDst, "", &dirModes, tctx)
+	walkErr := e.walk(tctx.walkContext(ctx), absSrc, absDst, "", closing, tctx)
 
 	if tctx.pool != nil {
 		if walkErr != nil {
@@ -364,24 +502,12 @@ func (e endpoints) copyTree(ctx context.Context, absSrc, absDst string, cfg invo
 	// the pool discards as an echo, and once the walk has submitted its
 	// last file there is no walk error either. Report it here, or a
 	// transfer with files cut short returns nil.
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	// Deepest entries first, so restoring a read-only mode on a parent
-	// cannot break a child's chmod.
-	for i := len(dirModes) - 1; i >= 0; i-- {
-		if err := e.dst.Chmod(dirModes[i].path, dirModes[i].mode); err != nil {
-			return err
-		}
-	}
-
-	return nil
+	return ctx.Err()
 }
 
-// walk copies the children of srcDir into dstDir, recording each created
-// directory for deferred mode restoration.
-func (e endpoints) walk(ctx context.Context, srcDir, dstDir, rel string, dirModes *[]dirMode, tctx treeContext) error {
+// walk copies the children of srcDir into dstDir, recording in closing
+// each directory it had to open for writing.
+func (e endpoints) walk(ctx context.Context, srcDir, dstDir, rel string, closing *[]dirMode, tctx treeContext) error {
 	entries, err := e.src.ReadDir(srcDir)
 	if err != nil {
 		return err
@@ -403,13 +529,11 @@ func (e endpoints) walk(ctx context.Context, srcDir, dstDir, rel string, dirMode
 		}
 
 		if info.IsDir() {
-			if err := e.makeChildDir(dstPath); err != nil {
+			if err := e.makeChildDir(dstPath, info.Mode().Perm(), closing); err != nil {
 				return err
 			}
 
-			*dirModes = append(*dirModes, dirMode{path: dstPath, mode: info.Mode().Perm()})
-
-			if err := e.walk(ctx, srcPath, dstPath, entryRel, dirModes, tctx); err != nil {
+			if err := e.walk(ctx, srcPath, dstPath, entryRel, closing, tctx); err != nil {
 				return err
 			}
 
@@ -449,6 +573,41 @@ func (e endpoints) checkContained(srcDir, srcPath, dstDir, dstPath, name string)
 	return nil
 }
 
+// createdDir gives a directory just made its source's mode, by chmod so
+// that no umask narrows it. What its owner needs to fill it is allowed
+// until the tree has been copied.
+func (e endpoints) createdDir(target string, mode fs.FileMode, closing *[]dirMode) error {
+	if mode&ownerAccess != ownerAccess {
+		*closing = append(*closing, dirMode{path: target, mode: mode})
+	}
+
+	return e.dst.Chmod(target, mode|ownerAccess)
+}
+
+// existingDir readies a directory already at the destination to be merged
+// into, which changes nothing unless its owner cannot write there.
+//
+// Being refused the change means the directory is someone else's. Its
+// owner's access is then not what decides whether this user can write to
+// it, so the writes are left to answer that. Any other failure may be an
+// answer that was lost on the way back from a change that was made, so the
+// directory is still to be closed.
+func (e endpoints) existingDir(target string, info fs.FileInfo, closing *[]dirMode) error {
+	mode := info.Mode() & modeBits
+	if mode&ownerAccess == ownerAccess {
+		return nil
+	}
+
+	err := e.dst.Chmod(target, mode|ownerAccess)
+	if errors.Is(err, fs.ErrPermission) {
+		return nil
+	}
+
+	*closing = append(*closing, dirMode{path: target, mode: mode})
+
+	return err
+}
+
 // makeRoot creates the transfer's destination root, merging with whatever
 // is already there.
 //
@@ -456,16 +615,16 @@ func (e endpoints) checkContained(srcDir, srcPath, dstDir, dstPath, name string)
 // this path, so where it leads is the caller's own choice — pointing a
 // stable name at the current release directory is the ordinary way to
 // deploy, and refusing it would break that.
-func (e endpoints) makeRoot(target string) error {
+func (e endpoints) makeRoot(target string, mode fs.FileMode, closing *[]dirMode) error {
 	if err := e.dst.Mkdir(target); err != nil {
 		if info, statErr := e.dst.Stat(target); statErr == nil && info.IsDir() {
-			return nil
+			return e.existingDir(target, info, closing)
 		}
 
 		return err
 	}
 
-	return nil
+	return e.createdDir(target, mode, closing)
 }
 
 // makeChildDir creates a directory the walk discovered inside the tree,
@@ -483,10 +642,10 @@ func (e endpoints) makeRoot(target string) error {
 // against one substituted between this check and the write that follows;
 // that needs the resolution and the write to be one operation, which the
 // FS abstraction does not currently express.
-func (e endpoints) makeChildDir(target string) error {
+func (e endpoints) makeChildDir(target string, mode fs.FileMode, closing *[]dirMode) error {
 	mkdirErr := e.dst.Mkdir(target)
 	if mkdirErr == nil {
-		return nil
+		return e.createdDir(target, mode, closing)
 	}
 
 	info, err := e.dst.Lstat(target)
@@ -500,7 +659,7 @@ func (e endpoints) makeChildDir(target string) error {
 	}
 
 	if info.IsDir() {
-		return nil
+		return e.existingDir(target, info, closing)
 	}
 
 	return mkdirErr
@@ -581,7 +740,7 @@ func (e endpoints) replaceWithSymlink(linkTarget, dst string) error {
 	}
 
 	if err := e.dst.Rename(tmp, dst); err != nil {
-		_ = e.dst.Remove(tmp)
+		e.discard(tmp)
 
 		return err
 	}
@@ -622,13 +781,14 @@ func (e endpoints) copyFile(ctx context.Context, src, dst, rel string, srcMode f
 
 	if err := writeFile(ctx, tmp, in, rel, info.Size(), srcMode, cfg); err != nil {
 		_ = tmp.Close()
-		_ = e.dst.Remove(tmpPath)
+
+		e.discard(tmpPath)
 
 		return err
 	}
 
 	if err := e.dst.Rename(tmpPath, dst); err != nil {
-		_ = e.dst.Remove(tmpPath)
+		e.discard(tmpPath)
 
 		return err
 	}
@@ -644,6 +804,11 @@ func (e endpoints) tempFile(dst string) (string, WriteFile, error) {
 
 	f, err := e.dst.CreateExclusive(name)
 	if err != nil {
+		var left *LeftoverError
+		if errors.As(err, &left) {
+			e.left.add(left.Path)
+		}
+
 		return "", nil, err
 	}
 
@@ -683,6 +848,9 @@ func writeFile(ctx context.Context, tmp WriteFile, src io.Reader, rel string, to
 // per-chunk granularity. Every other source is read from here, and the
 // reader chain restates the source's size where a destination that
 // schedules its writes looks for it.
+//
+// A file with nothing in it moves no bytes to report, so its one event is
+// sent here: a caller counting files by their progress counts it too.
 func copyContent(ctx context.Context, tmp WriteFile, src io.Reader, rel string, total int64, cfg invoke.TransferConfig) error {
 	if streaming, ok := src.(io.WriterTo); ok {
 		writer := io.Writer(&ctxWriter{ctx: ctx, inner: tmp})
@@ -696,7 +864,9 @@ func copyContent(ctx context.Context, tmp WriteFile, src io.Reader, rel string, 
 			}
 		}
 
-		_, err := streaming.WriteTo(writer)
+		n, err := streaming.WriteTo(writer)
+
+		reportEmpty(n, err, rel, total, cfg)
 
 		return err
 	}
@@ -712,9 +882,18 @@ func copyContent(ctx context.Context, tmp WriteFile, src io.Reader, rel string, 
 		}
 	}
 
-	_, err := io.Copy(tmp, &sizedReader{inner: reader, size: total})
+	n, err := io.Copy(tmp, &sizedReader{inner: reader, size: total})
+
+	reportEmpty(n, err, rel, total, cfg)
 
 	return err
+}
+
+// reportEmpty reports a file that was copied without a byte moving.
+func reportEmpty(copied int64, err error, rel string, total int64, cfg invoke.TransferConfig) {
+	if cfg.Progress != nil && err == nil && copied == 0 {
+		cfg.Progress(invoke.TransferProgress{Path: rel, Total: total})
+	}
 }
 
 // ctxReader fails the next Read once the context is done, so a transfer
